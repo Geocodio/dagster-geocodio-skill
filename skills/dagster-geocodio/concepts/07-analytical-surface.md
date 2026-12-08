@@ -54,6 +54,8 @@ def stops_per_tract(context, duckdb: DuckDBResource) -> UPath:
                        COUNT(*)                AS person_count
                 FROM read_parquet('{upstream}')
                 WHERE geocoded_tract_geoid IS NOT NULL
+                  -- city-centroid fallbacks carry a meaningless tract
+                  AND COALESCE(geocoded_accuracy_type, '') <> 'place'
                 GROUP BY 1
             ) TO '{out}' (FORMAT PARQUET)
         """)

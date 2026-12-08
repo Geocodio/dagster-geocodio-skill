@@ -428,7 +428,9 @@ def _agg(con, out: UPath, geoid_col: str, alias: str) -> None:
     # assets stay unpartitioned and glob the directory. DuckDB scans every
     # partition in parallel with column pruning — no pd.concat (concepts/02).
     # Quarantined "0023" rows are NOT in this glob, so they never reach the
-    # aggregates by construction.
+    # aggregates by construction. Place-fallback rows (city-only inputs that
+    # snap to the city centroid) are dropped too: their GEOID is whichever
+    # tract or district the centroid happens to sit in, not where the stop was.
     upstream = warehouse_path(WAREHOUSE_BASE, "geocoded", "*.parquet")
     con.execute(
         f"""
@@ -438,6 +440,7 @@ def _agg(con, out: UPath, geoid_col: str, alias: str) -> None:
                    COUNT(*)           AS person_count
             FROM read_parquet('{upstream}')
             WHERE {geoid_col} IS NOT NULL
+              AND COALESCE(geocoded_accuracy_type, '') <> 'place'
             GROUP BY 1
             ORDER BY stop_count DESC
         ) TO '{out}' (FORMAT PARQUET)
