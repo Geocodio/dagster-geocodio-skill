@@ -189,13 +189,16 @@ The function is callable at the resource, the asset, and the cache, per [[normal
 - `api_key: str`
 - `max_concurrent_batches: int = 4` — starting point. The published cap is 1,000/min on pay-as-you-go (`concepts/06-api-billing.md`). Don't hard-code it: the official client hands you your account's real numbers on every response as `response.rate_limit` (`RateLimit(limit=…, remaining=…, period=…)`), so `geocode_batch` logs them and you tune from observation. Measured 2026-09-02: a 4-address batch with 2 appends decremented `remaining` by **1**, so this window counts *requests*, not lookups — which is what makes 4 concurrent batches a conservative default rather than a guess.
 - `batch_size: int = 1_000` — addresses per batch. Up to 9 appends fits the 10k lookups-per-request ceiling at this size.
+- `max_retries: int = 3` and `retry_backoff_seconds: float = 5.0` — `geocode_batch` retries a 429, a 5xx or a dropped connection, waiting `retry_backoff_seconds * 3**attempt` between tries (5s, 15s, 45s — enough to outlast a one-minute rate-limit window). The official client has no retry option, so this is a small loop in the resource: catch `geocodio.exceptions.GeocodioServerError` (the client raises it for a 429 and every 5xx) and `httpx.TransportError` (timeouts, dropped connections; `httpx` ships with the client). Don't retry other errors — a bad key or a malformed request fails the same way again.
 - **No `api_version` field, and none in the cache hash.** The official client pins `/v2` internally and its constructor takes no version kwarg — there is nothing to configure. Don't add the field back "for the cache tag": a constant that can't vary contributes nothing to a hash. (v2 is Geocodio's current major and carries `stable_address_key` + `match_type` as base-result attributes, which is what this pipeline and the post's stable-key section rely on.)
 - Default endpoint and appends from interview state (02). The interview captured these; the resource hardcodes them as Pydantic field defaults so the asset doesn't have to repeat them. **The appends field is `list[str]`, not `tuple[str, ...]`.** Dagster's `ConfigurableResource` config system accepts only primitives (`bool`, `int`, `str`, `float`), `list[X]`, `dict[str, X]`, and nested `ConfigurableResource` instances. Tuple types from `typing` are rejected with a non-obvious error: "Types from the typing module in python are not allowed in the config system." Module-level *constants* can still be tuples — only the resource's annotated config fields are checked.
 
 Methods:
 
-- `geocode_batch(queries: list[NormalizedQuery]) -> list[dict]` — one POST, returns one response dict per input, aligned with `queries` order.
-- `geocode_concurrent(queries: list[NormalizedQuery]) -> list[dict]` — fans `queries` out across `max_concurrent_batches` workers, returns responses in the original order.
+- `geocode_batch(queries: list[NormalizedQuery]) -> list[dict]` — one POST (retried on transient errors, above), returns one response dict per input, aligned with `queries` order.
+- `geocode_concurrent(queries: list[NormalizedQuery], on_batch=None) -> list[dict]` — fans `queries` out across `max_concurrent_batches` workers, returns responses in the original order. `on_batch(chunk_queries, chunk_responses)` is called on the calling thread as each batch finishes; the asset passes its cache write here.
+
+**Write `geocode_concurrent` so one failed batch can't discard the others.** Submit each chunk to the pool, loop over `concurrent.futures.as_completed`, and call `on_batch` for each batch that succeeds. On the first failure, remember the error, call `.cancel()` on every future so queued batches are never sent, keep looping so batches already in flight still reach `on_batch`, and raise the error after the loop. Skip futures where `future.cancelled()` is true. Two traps: `pool.map` re-raises on the first failure and drops every other batch's responses; and `pool.shutdown(cancel_futures=True)` inside the loop never wakes `as_completed`, so the loop hangs — cancel the futures one by one instead.
 
 Both wrap Geocodio's official [`geocodio-library-python`](https://pypi.org/project/geocodio-library-python/) (imports as `from geocodio import Geocodio`), not a hand-rolled `requests` client. See `concepts/06-api-billing.md` for the rate-limit math.
 
@@ -642,10 +645,18 @@ def geocoded(
             # see "endpoint-aware miss-queue reconstruction" below. This shown
             # example is forward; miss_map's value type flexes by endpoint.
             miss_queries = [_miss_query(geocodio, miss_map[k]) for k in miss_keys]
-            responses = geocodio.geocode_concurrent(miss_queries)
-            cache.put_many([
-                (k, q, r) for k, q, r in zip(miss_keys, miss_queries, responses)
-            ])
+            key_for = dict(zip(miss_queries, miss_keys))
+
+            # Store each batch as it lands, not once at the end: a finished
+            # batch is already billed, and a later batch that fails would
+            # otherwise take it down with it.
+            def store(batch_queries, batch_responses):
+                cache.put_many([
+                    (key_for[q], q, r)
+                    for q, r in zip(batch_queries, batch_responses)
+                ])
+
+            responses = geocodio.geocode_concurrent(miss_queries, on_batch=store)
             hits.update(dict(zip(miss_keys, responses)))
 
         responses_in_order = [hits[k] for k in keys]
@@ -671,7 +682,7 @@ def geocoded(
 
 **The first two input parameters declare the Dagster dependencies.** Dagster matches asset inputs to outputs by parameter *name* (or via `AssetIn` mapping). `raw_addresses` carries every upstream column for the LEFT JOIN projection; `normalized_addresses` carries the three columns the API call and cache need (`<id_column>`, `normalized_address`, `query_hash`). Don't construct upstream paths inside the function body without an asset input or `deps=[...]` declaration; the result is disconnected nodes in the asset graph and no upstream materialization signal.
 
-The asset signature is **path-in, path-out**. No `pd.DataFrame` in the parameters or return type. The body reads `(<id_column>, normalized_address, query_hash)` from the normalized parquet (no inline normalize loop — that work lives in the upstream asset), dedupes misses to a `dict[hash, address]` before the API call so duplicate rows don't pay the API twice, fans the misses out across concurrent batches, joins responses back to the upstream rows via DuckDB SQL on `<id_column>`, writes parquet. The projection lives in the SQL: pick the `geocoded_*` columns you want and add them to the SELECT.
+The asset signature is **path-in, path-out**. No `pd.DataFrame` in the parameters or return type. The body reads `(<id_column>, normalized_address, query_hash)` from the normalized parquet (no inline normalize loop — that work lives in the upstream asset), dedupes misses to a `dict[hash, address]` before the API call so duplicate rows don't pay the API twice, fans the misses out across concurrent batches, writes each batch to the cache as it returns, joins responses back to the upstream rows via DuckDB SQL on `<id_column>`, writes parquet. The projection lives in the SQL: pick the `geocoded_*` columns you want and add them to the SELECT.
 
 **Endpoint-aware miss-queue reconstruction.** The hash is already in the parquet — that's enough to look up the cache. But `cache.put_many` takes `(key, query, response)` tuples for the JSON column, so the asset rebuilds the `NormalizedQuery` for the misses from the resource's `endpoint` / `default_fields` plus the *payload* that `normalized_addresses` carried forward. That payload — and the columns `geocoded` selects out of the normalized parquet — differ by endpoint. The forward code block above hardcoded `address=`, which silently sends the wrong thing for reverse and components; branch instead:
 
