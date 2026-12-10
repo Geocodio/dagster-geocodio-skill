@@ -54,7 +54,7 @@ A third observation: ~14% of rows have a blank `BLOCK` and ~16.5% a blank `STREE
 
 ## How the cache works
 
-The cache is a Resource (not an IOManager). The asset orchestrates `cache.get_many → API → cache.put_many` explicitly. Add-only by default — the first response for a normalized query wins. Re-running the pipeline against the same input is free.
+The cache is a Resource (not an IOManager). The asset orchestrates `cache.get_many → API → cache.put_many` explicitly. Each batch is written to the cache as it returns, so a batch that fails later can't discard the ones already paid for. Add-only by default — the first response for a normalized query wins. Re-running the pipeline against the same input is free.
 
 See [`concepts/03-cache-policy.md`](https://github.com/Geocodio/dagster-geocodio-skill/blob/main/skills/dagster-geocodio/concepts/03-cache-policy.md) for the full pattern.
 
