@@ -17,7 +17,7 @@ The seven gap categories Track B scores an existing pipeline against. Each is wr
 
 ## R2 — Stale API version
 
-- **Target state:** the official `geocodio-library-python` client, which pins `/v2` internally and exposes no version knob — so the finding is usually "you're pinning a version at all," not "you're pinning the wrong one." (`v2` is Geocodio's current major; `stable_address_key` and `match_type` have been base-result attributes since v1.11, and v2 carries them with byte-identical `stable_address_key`/`location`/`census` paths.)
+- **Target state:** the official `geocodio-library-python` client, which pins the API version internally (`/v2.2` as of 1.8.0) and exposes no version knob — so the finding is usually "you're pinning a version at all," not "you're pinning the wrong one." (`v2` is Geocodio's current major; `stable_address_key` and `match_type` have been base-result attributes since v1.11, and v2 carries them with byte-identical `stable_address_key`/`location`/`census` paths.)
 - **Detect:** a hardcoded version in a URL (`api.geocod.io/v1.9/`, `/v1.x/`), or `GeocodioClient(..., version=...)` pinned below v1.11, or `version=None` (the third-party `pygeocodio` defaults to the stale `1.9`).
 - **Worked example:** the Missouri op hardcodes `https://api.geocod.io/v1.9/geocode`.
 - **Impact: MEDIUM** (misses `stable_address_key`/`match_type`, may carry older accuracy semantics).
