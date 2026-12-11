@@ -36,9 +36,9 @@ class GeocodioResource(ConfigurableResource):
     max_concurrent_batches: int = 4  # published cap ~1,000 requests/min; the response's rate_limit reports yours
     batch_size: int = 1_000          # addresses per batch; up to 9 appends fits the 10k lookups/request ceiling
 
-    # No api_version field: the official client pins /v2 internally and takes no
-    # version kwarg. There is nothing to configure and nothing to tag the cache
-    # hash with — see hashing.NormalizedQuery.
+    # No api_version field: the official client pins the API version internally
+    # (/v2.2 as of 1.8.0) and takes no version kwarg. There is nothing to
+    # configure and nothing to tag the cache hash with — see hashing.query_hash.
 
     def _client(self) -> Geocodio:
         # Fail early with an actionable message rather than letting an empty key
@@ -72,22 +72,22 @@ class GeocodioResource(ConfigurableResource):
         refresh asks for one append, not the full set.
 
         Returns `.raw` dicts, not the typed models. The cache stores JSON, so a
-        cache hit can only ever hand the projection a dict — and the library
-        exposes no public `GeocodingResult.from_api()` to rehydrate one (26
-        sibling models have it; GeocodingResult, GeocodingResponse,
-        GeocodioFields and Location do not). Returning `.raw` keeps ONE shape
-        flowing through cache, projection, and asset instead of two that have to
-        agree. `.raw` is the top result already unwrapped, and `{}` when the
-        input didn't match.
+        cache hit hands the projection a dict. Returning `.raw` keeps ONE shape
+        flowing through cache, projection, and asset. `.raw` is the top result
+        already unwrapped, and `{}` when the input didn't match. For typed
+        access, `GeocodingResult.from_api(d)` (client 1.8.0+) rebuilds a model
+        from a stored dict — call it in the projection, so fresh and cached
+        results still take the same path.
         """
         client = self._client()
         payloads = [self._payload(q) for q in queries]
         fields = list(self.default_fields if fields is None else fields)
         # ALWAYS pass a list. Never `payloads[0]` for a one-element batch: a
-        # single (non-list) argument makes the client issue a GET, and a single
-        # no-match raises InvalidRequestError instead of returning matched=False.
-        # Batch mode reports no-match as data; single mode reports it as an
-        # exception that would kill the whole asset.
+        # single (non-list) argument makes the client issue a GET, and an empty
+        # query raises InvalidRequestError there, where batch mode returns it as
+        # an unmatched row. (Since client 1.8.0 a single no-match returns
+        # matched=False like a batch does; other 422s still raise.) One bad row
+        # must come back as data, not as an exception that kills the asset.
         if self.endpoint == "reverse":
             response = client.reverse(payloads, fields=fields)
         else:
