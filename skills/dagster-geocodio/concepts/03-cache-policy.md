@@ -43,7 +43,9 @@ Per-row `get` / `put` is fine for hundreds of rows but serializes badly at ten-t
 
 `get_many` / `put_many` collapse the round-trips. One connection per chunk, `WHERE key IN (...)` for reads, `executemany` for writes, the whole batch in one transaction. The reference uses a chunk size of **5,000** — comfortably under SQLite's historic 999-parameter cap (the relevant pragma raised it to 32,766 in 3.32+, but 5k stays portable) and large enough that per-round-trip overhead is noise.
 
-The asset pattern: dedupe to distinct keys at the asset boundary, `cache.get_many(distinct_keys)`, send the misses to the API in concurrent batches, `cache.put_many(new_responses)` once when the fan-out drains. Per-row I/O is the wrong unit. Bulk is the unit.
+The asset pattern: dedupe to distinct keys at the asset boundary, `cache.get_many(distinct_keys)`, send the misses to the API in concurrent batches, `cache.put_many(batch_responses)` as each batch returns. Per-row I/O is the wrong unit. The API batch is the unit.
+
+Write per batch, not once when the fan-out drains. A batch that has returned is already billed; if the write waits for every batch and one of them fails, the finished ones are lost and the rerun pays for them again.
 
 ## Code shape
 

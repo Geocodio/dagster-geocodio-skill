@@ -389,10 +389,17 @@ def geocoded(
         if miss_map:
             miss_keys = list(miss_map.keys())
             miss_queries = [_miss_query(geocodio, miss_map[k]) for k in miss_keys]
-            responses = geocodio.geocode_concurrent(miss_queries)
-            cache.put_many(
-                [(k, q, r) for k, q, r in zip(miss_keys, miss_queries, responses)]
-            )
+            key_for = dict(zip(miss_queries, miss_keys))
+
+            # Store each batch as it lands, not once at the end: a finished
+            # batch is already billed, and a later batch that fails would
+            # otherwise take it down with it.
+            def store(batch_queries, batch_responses):
+                cache.put_many(
+                    [(key_for[q], q, r) for q, r in zip(batch_queries, batch_responses)]
+                )
+
+            responses = geocodio.geocode_concurrent(miss_queries, on_batch=store)
             hits.update(dict(zip(miss_keys, responses)))
 
         responses_in_order = [hits[k] for k in keys]
@@ -563,21 +570,25 @@ def refresh_appends_for_stable_keys(
     cached = {} if force else cache.get_many(list(hashes.values()))
     misses = [stable_key for stable_key in queries if hashes[stable_key] not in cached]
     if misses:
-        fresh = geocodio.geocode_concurrent(
-            [queries[stable_key] for stable_key in misses], fields=list(append_fields)
+
+        # Runs per batch, so a batch that fails later can't discard this one.
+        def store(batch_queries, batch_responses):
+            # An empty response means the key did not resolve. Don't store it: it
+            # would replace a good payload under `force`, and pin the miss otherwise.
+            resolved = [(q, r) for q, r in zip(batch_queries, batch_responses) if r]
+            if force:
+                # The cache is add-only (put on an existing key is a no-op), so
+                # overwrite is delete-then-put.
+                for q, _ in resolved:
+                    cache.delete(hashes[q.address])
+            cache.put_many([(hashes[q.address], q, r) for q, r in resolved])
+            cached.update({hashes[q.address]: r for q, r in resolved})
+
+        geocodio.geocode_concurrent(
+            [queries[stable_key] for stable_key in misses],
+            fields=list(append_fields),
+            on_batch=store,
         )
-        # An empty response means the key did not resolve. Don't store it: it
-        # would replace a good payload under `force`, and pin the miss otherwise.
-        resolved = [(stable_key, r) for stable_key, r in zip(misses, fresh) if r]
-        if force:
-            # The cache is add-only (put on an existing key is a no-op), so
-            # overwrite is delete-then-put.
-            for stable_key, _ in resolved:
-                cache.delete(hashes[stable_key])
-        cache.put_many(
-            [(hashes[stable_key], queries[stable_key], r) for stable_key, r in resolved]
-        )
-        cached.update({hashes[stable_key]: r for stable_key, r in resolved})
     get_dagster_logger().info(
         f"stable-key refresh {list(append_fields)}: {len(queries)} keys, "
         f"{len(misses)} fetched, {len(queries) - len(misses)} from cache"

@@ -40,7 +40,7 @@ Because Geocodio's limits depend on your plan and have increased over time, **in
 
 **They count requests, not lookups.** The wording has drifted over the years — the pricing page has said "lookups per minute," a Geocodio founder has said "requests per minute" — so we measured rather than picked a side. A 4-address batch with 2 appends decremented `remaining` by exactly **1** (2026-09-02). That is one observation on one account, and it is the number your own logs will confirm or contradict in the first minute of a real run; treat `.rate_limit` as the authority for your plan, not this paragraph. It does mean the 4-concurrent default is conservative: four in-flight batches of 1,000 addresses each spend 4 of a 1,000/min budget, and the binding constraint at scale is the 10,000-lookup ceiling *per request*, not the per-minute window.
 
-Geocodio imposes no documented concurrency cap. Concurrent batches just spend the per-minute budget faster. The scaffolded `GeocodioResource` defaults `max_concurrent_batches` to **4** as a starting point — fine for hundreds of rows, but at six-figure row counts with append-heavy fields, you may want to watch the headers and back off if you're hitting the cap. Per-batch fan-out is cheap; over-running the cap returns 429s and stalls the run.
+Geocodio imposes no documented concurrency cap. Concurrent batches just spend the per-minute budget faster. The scaffolded `GeocodioResource` defaults `max_concurrent_batches` to **4** as a starting point — fine for hundreds of rows, but at six-figure row counts with append-heavy fields, you may want to watch the headers and back off if you're hitting the cap. Per-batch fan-out is cheap; over-running the cap returns 429s. The scaffolded `geocode_batch` retries a 429, a 5xx or a dropped connection three times with a growing wait (5s, 15s, 45s) before it fails the run.
 
 Cost still matters even with headroom. The cache is always a good idea precisely because the API is fast and cheap enough that the lazy pattern (re-fetch every row every run) silently piles up bills and slows down geocoding considerably. Cache, then batch, then concurrent.
 
@@ -52,8 +52,8 @@ The pattern:
 2. `cache.get_many(distinct_keys)` returns the hits.
 3. Misses go into a queue of batches (5,000 keys each, say).
 4. A thread pool with `max_concurrent_batches` workers drains the queue.
-5. As each batch returns, the responses join into a single accumulator.
-6. `cache.put_many(new_responses)` once when the queue drains.
+5. As each batch returns, `cache.put_many(batch_responses)` stores it right away, and the responses join into a single accumulator.
+6. If a batch fails after its retries, batches already in flight finish and are stored, queued ones are cancelled, and the error is raised. The rerun finds the stored batches in the cache and pays only for the rest.
 
 The reference build added the concurrent-batch piece in #41 and the bulk `put_many` in #42; both were measurable improvements at six-figure row counts. At hundreds of rows, defaults are fine and the threading is harmless overhead.
 
@@ -67,6 +67,8 @@ class GeocodioResource(ConfigurableResource):
     api_key: str
     max_concurrent_batches: int = 4   # starting point — watch X-RateLimit-* headers in production
     batch_size: int = 1_000           # addresses per batch (×(1+appends) = lookups, ceiling 10k)
+    max_retries: int = 3              # per batch, on 429 / 5xx / dropped connection
+    retry_backoff_seconds: float = 5.0  # wait = this × 3**attempt
     # No api_version: the official client pins /v2 internally, no version kwarg
 
     def geocode_batch(
@@ -79,9 +81,11 @@ class GeocodioResource(ConfigurableResource):
     def geocode_concurrent(
         self,
         queries: list[NormalizedQuery],
+        on_batch=None,
     ) -> list[dict]:
         """Fan `queries` out across `max_concurrent_batches` workers,
-        returning responses in the original order."""
+        returning responses in the original order. `on_batch(queries,
+        responses)` runs as each batch finishes — the cache write goes here."""
         ...
 ```
 
