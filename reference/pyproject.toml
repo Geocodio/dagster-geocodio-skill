@@ -8,7 +8,7 @@ dependencies = [
     "dagster-duckdb",
     "duckdb",
     "pyarrow",                   # in-memory bridge: list of response dicts -> con.register
-    "geocodio-library-python",   # official client; imports as `from geocodio import Geocodio`
+    "geocodio-library-python>=1.8.0",  # official client; imports as `from geocodio import Geocodio`
     "python-dotenv",             # paths.py loads .env so pytest and `dagster dev` both see GEOCODIO_API_KEY
     "universal-pathlib",         # provides the `upath` namespace
     "usaddress",

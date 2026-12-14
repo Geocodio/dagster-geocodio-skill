@@ -23,7 +23,7 @@ dependencies = [
     "dagster-duckdb",
     "duckdb",
     "pyarrow",                   # in-memory bridge: list of response dicts → con.register
-    "geocodio-library-python",   # official client; imports as `from geocodio import Geocodio`
+    "geocodio-library-python>=1.8.0",  # official client; imports as `from geocodio import Geocodio`
     "python-dotenv",             # `definitions.py` loads .env so pytest and `dagster dev` both see GEOCODIO_API_KEY
     "universal-pathlib",         # provides the `upath` namespace
     "usaddress",
@@ -189,7 +189,7 @@ The function is callable at the resource, the asset, and the cache, per [[normal
 - `api_key: str`
 - `max_concurrent_batches: int = 4` — starting point. The published cap is 1,000/min on pay-as-you-go (`concepts/06-api-billing.md`). Don't hard-code it: the official client hands you your account's real numbers on every response as `response.rate_limit` (`RateLimit(limit=…, remaining=…, period=…)`), so `geocode_batch` logs them and you tune from observation. Measured 2026-09-02: a 4-address batch with 2 appends decremented `remaining` by **1**, so this window counts *requests*, not lookups — which is what makes 4 concurrent batches a conservative default rather than a guess.
 - `batch_size: int = 1_000` — addresses per batch. Up to 9 appends fits the 10k lookups-per-request ceiling at this size.
-- **No `api_version` field, and none in the cache hash.** The official client pins `/v2` internally and its constructor takes no version kwarg — there is nothing to configure. Don't add the field back "for the cache tag": a constant that can't vary contributes nothing to a hash. (v2 is Geocodio's current major and carries `stable_address_key` + `match_type` as base-result attributes, which is what this pipeline and the post's stable-key section rely on.)
+- **No `api_version` field, and none in the cache hash.** The official client pins the API version internally (`/v2.2` as of 1.8.0) and its constructor takes no version kwarg — there is nothing to configure. Don't add the field back "for the cache tag": a constant the pipeline can't vary contributes nothing to a hash. The pinned version moves with the client, so a client upgrade keeps serving entries cached under the older version; clear the cache if a release changes a response path the projection reads. (v2 is Geocodio's current major and carries `stable_address_key` + `match_type` as base-result attributes, which is what this pipeline and the post's stable-key section rely on.)
 - Default endpoint and appends from interview state (02). The interview captured these; the resource hardcodes them as Pydantic field defaults so the asset doesn't have to repeat them. **The appends field is `list[str]`, not `tuple[str, ...]`.** Dagster's `ConfigurableResource` config system accepts only primitives (`bool`, `int`, `str`, `float`), `list[X]`, `dict[str, X]`, and nested `ConfigurableResource` instances. Tuple types from `typing` are rejected with a non-obvious error: "Types from the typing module in python are not allowed in the config system." Module-level *constants* can still be tuples — only the resource's annotated config fields are checked.
 
 Methods:
@@ -221,7 +221,7 @@ def _client(self) -> Geocodio:
 
 **The empty-key guard matters because construction is lazy.** `dagster definitions validate` builds the resource but never calls `_client()`, so a blank `.env` line validates clean and dies on the first real geocode — where what the user sees is a 401, or a VCR match error naming neither the key nor the file. Raise where the message can say what to set.
 
-The full signature is `Geocodio(api_key, hostname="api.geocod.io", single_timeout=None, batch_timeout=None, list_timeout=None, verify_ssl=True)`. `hostname` is the seam if you front the API with a proxy; the three timeouts are worth setting on large batches. **There is no `version` kwarg** — `/v2` is pinned inside the client.
+The full signature is `Geocodio(api_key, hostname="api.geocod.io", single_timeout=None, batch_timeout=None, list_timeout=None, verify_ssl=True)`. `hostname` is the seam if you front the API with a proxy; the three timeouts are worth setting on large batches. **There is no `version` kwarg** — the API version (`/v2.2` as of 1.8.0) is pinned inside the client.
 
 **Endpoint dispatches to two client methods.** Forward, components, and intersection all use `client.geocode(payloads, fields=...)`; reverse uses `client.reverse(payloads, fields=...)`. The payload shape varies by endpoint:
 
@@ -235,11 +235,12 @@ Add a small `_payload(query)` helper on the resource that branches on `self.endp
 
 | | `client.geocode([addr])` — batch | `client.geocode(addr)` — single |
 |---|---|---|
-| HTTP | `POST /v2/geocode` | `GET /v2/geocode?q=…` |
-| no match | returns a result with `matched=False` | **raises `InvalidRequestError`** |
+| HTTP | `POST /v2.2/geocode` | `GET /v2.2/geocode?q=…` |
+| no match | returns a result with `matched=False` | returns a result with `matched=False` (1.8.0+; earlier versions raised `InvalidRequestError`) |
+| empty query | returns a result with `matched=False` | **raises `InvalidRequestError`** |
 | `country=` | forwarded (`POST …?country=CA`) | forwarded |
 
-Never write `payloads[0]` as a one-element shortcut. A single unresolvable address would then raise instead of returning data, and one bad row would kill the whole asset — the exact failure this pipeline exists to survive. `geocode_batch` always hands the client a list.
+Never write `payloads[0]` as a one-element shortcut. A single empty query would then raise instead of returning data (as would any other input-error 422), and one bad row would kill the whole asset — the exact failure this pipeline exists to survive. `geocode_batch` always hands the client a list.
 
 **`fields` is forgiving now — pass `fields=list(self.default_fields)` anyway.** Under pygeocodio an empty append list collapsed to `None` raised `TypeError: can only join an iterable` on the first real call, and a live NYC-collisions run died on it. The official client accepts `[]`, `None`, and an omitted argument identically (verified 2026-09-02), so the trap is gone. Keep the explicit `list(...)` regardless: it costs nothing, it keeps the resource's declared config as the single source of what gets appended, and it reads the same whether or not appends are configured.
 
@@ -249,7 +250,9 @@ A batch call returns a `GeocodingResponse` with three attributes: `.results` (on
 
 **`geocode_batch` returns `[r.raw for r in response.results]` — plain dicts, not the typed models.** This looks like throwing away the best part of the official client, so here is the reasoning, because a scaffolder that doesn't know it will "improve" the code back into a bug:
 
-> The cache stores JSON. On a cache hit the asset holds a **dict**, never a model — and the library exposes no public way to rehydrate one. `GeocodingResult`, `GeocodingResponse`, `GeocodioFields`, and `Location` have no `from_api()` classmethod (26 sibling models do; the parser is the private `client._parse_geocoding_response`). So a typed projection would need a second dict-walking projection beside it for cache hits, and the two would have to agree forever, on every append-field change. One shape through cache, projection, and asset is worth more here than attribute access.
+> The cache stores JSON. On a cache hit the asset holds a **dict**, never a model. Returning the models from `geocode_batch` would give the projection two input shapes — models for fresh results, dicts for cache hits — and two code paths that have to agree forever, on every append-field change. One shape through cache, projection, and asset is worth more here than attribute access.
+>
+> If the user wants typed access, keep `.raw` in the cache and rebuild in the projection: `GeocodingResult.from_api(d)` (client 1.8.0+; `GeocodingResponse.from_api()` and `GeocodioFields.from_api()` exist too) is the inverse of `.raw`, and `from_api({})` gives a `matched=False` result. Fresh and cached results then still take one path. Don't add it unprompted — the projection reads a dozen keys.
 
 `.raw` is **already the top result**, unwrapped — the client strips the per-input `{"input", "results"}` envelope and picks `results[0]` (Geocodio sorts by descending accuracy). Two consequences:
 
@@ -260,10 +263,10 @@ The keys *inside* `.raw` are identical to what the old client returned at `resul
 
 Note the typed models *do* reshape some of this — `.fields.state_legislative_districts` is a flat list with a `.chamber` attribute rather than a house/senate dict. That reshaping applies only to the model, never to `.raw`. Read one or the other; don't mix paths from both.
 
-**Two more client behaviors worth knowing (both verified 2026-09-02, v1.4.0):**
+**Two more client behaviors worth knowing (both verified 2026-12-11, v1.8.0):**
 
-- **A dict argument means address *components*, not a keyed batch.** `client.geocode({"row-7": "123 Main St"})` is read as `{addressee/street/city/…}` and 422s. The nested form the type hint advertises (`{"row-7": {"street": …}}`) raises `TypeError: string indices must be integers`. There is no working keyed-batch shape, so row alignment stays positional — see the projection's alignment note.
-- **A coarse no-match is a *low-accuracy wrong match* in batch mode, not an error.** `100 Queen St W, Toronto` raises `InvalidRequestError` as a single lookup, but in a batch it comes back as `Toronto, OH 43964` — `accuracy_type="place"`, accuracy 0.5, `matched=True`. Adding `country="CA"` does not change it. This is why `accuracy_type` gating matters more than the `matched` flag: `matched` is true, the row is populated, and only the coarse `place` type reveals that the pipeline just put a Canadian address in Ohio. See concepts/04's coarse-fallback check.
+- **A dict argument is either address *components* or a keyed batch.** The client reads a dict as one structured address only when every key is a component name (`street`, `city`, `state`, `postal_code`, …) and every value is a plain string. Any other dict is a keyed batch: `client.geocode({"row-7": "123 Main St"})` and `{"row-7": {"street": …}}` both work from 1.8.0 (earlier versions failed on both), and each result carries the caller's id as `result.key`. The scaffold still sends a list and aligns rows positionally — see the projection's alignment note — because `.raw` doesn't carry the key. Don't pick row ids that are all component names.
+- **A coarse no-match is a *low-accuracy wrong match* in batch mode, not an error.** `100 Queen St W, Toronto` comes back as `Toronto, OH 43964`, single or batch — `accuracy_type="place"`, accuracy 0.5, `matched=True`. Adding `country="CA"` does not change it. This is why `accuracy_type` gating matters more than the `matched` flag: `matched` is true, the row is populated, and only the coarse `place` type reveals that the pipeline just put a Canadian address in Ohio. See concepts/04's coarse-fallback check.
 
 `DuckDBResource` from `dagster_duckdb` is wired in `definitions.py` (layout-specific). Its connection string points at a local DuckDB file under `./warehouse/duckdb.db`. The asset bodies call `with duckdb.get_connection() as con:` per the dagster_duckdb convention.
 
