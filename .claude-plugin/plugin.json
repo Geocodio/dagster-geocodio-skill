@@ -1,0 +1,9 @@
+{
+  "name": "dagster-geocodio",
+  "description": "Interviews you, then adds Geocodio geocoding to a new or existing Dagster pipeline with caching, partitioning and asset checks.",
+  "version": "0.1.0",
+  "author": { "name": "Geocodio" },
+  "homepage": "https://github.com/Geocodio/dagster-geocodio-skill",
+  "repository": "https://github.com/Geocodio/dagster-geocodio-skill",
+  "license": "MIT"
+}

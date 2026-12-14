@@ -1,0 +1,30 @@
+name: skill self-tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "skills/**"
+      - "skill/**"
+      - ".github/workflows/skill-self-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "skills/**"
+      - "skill/**"
+      - ".github/workflows/skill-self-tests.yml"
+
+jobs:
+  replay:
+    name: replay cassettes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run self-tests (replay mode)
+        run: python skill/run_self_tests.py

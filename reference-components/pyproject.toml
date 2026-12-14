@@ -1,0 +1,37 @@
+[project]
+name = "ripa-geocode-dg"
+version = "0.0.1"
+requires-python = ">=3.11"
+dependencies = [
+    "dagster",
+    "dagster-webserver",            # the dev server; not pulled in by `dagster` alone
+    # The shared asset library — the SAME package the Definitions reference (../reference)
+    # ships. This components project is pure wiring; every asset is imported from here.
+    "sd-ripa-geocode",
+]
+
+[dependency-groups]
+dev = ["dagster-dg-cli", "pytest", "pytest-vcr", "ruff"]
+
+[tool.uv.sources]
+sd-ripa-geocode = { path = "../reference", editable = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ripa_geocode_dg"]
+# dg reads [tool.dg] from pyproject at runtime, so the wheel must carry it.
+force-include = { "pyproject.toml" = "pyproject.toml" }
+
+[tool.dg]
+directory_type = "project"
+
+[tool.dg.project]
+root_module = "ripa_geocode_dg"
+registry_modules = ["ripa_geocode_dg.components.*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

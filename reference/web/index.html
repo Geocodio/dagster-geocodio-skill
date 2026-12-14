@@ -1,0 +1,1310 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>San Diego RIPA stops · points + reference overlays</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
+    />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font: 14px/1.4 system-ui, sans-serif;
+      }
+      #app {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        grid-template-columns: 1fr 360px;
+        grid-template-rows: 1fr;
+      }
+      #map {
+        position: relative;
+        min-height: 0;
+      }
+      #side {
+        background: #fafafa;
+        border-left: 1px solid #ddd;
+        overflow-y: auto;
+        min-height: 0;
+      }
+      /* Narrow viewports: the map gets the full screen and the sidebar
+         lives as a bottom sheet, summoned by a "Learn more" footer.
+         Stacked-pane (60vh/40vh) didn't work — the half-screen sidebar
+         was too short to be useful and ate too much of the map. */
+      #sheet-footer,
+      #sheet-close,
+      #sheet-backdrop {
+        display: none;
+      }
+      @media (max-width: 760px) {
+        #app {
+          grid-template-columns: 1fr;
+          grid-template-rows: 1fr;
+        }
+        #controls {
+          max-width: calc(100% - 24px);
+        }
+        /* The toggle eyebrows ("Year", "Overlay") double the controls
+           box height on mobile. Drop them — the buttons are obvious
+           enough. */
+        #controls .toggle-label {
+          display: none;
+        }
+        #controls .toggle-group {
+          margin-top: 6px;
+        }
+        /* Sidebar becomes a bottom sheet — hidden by default, slides
+           up when the footer is tapped. */
+        #side {
+          position: fixed;
+          bottom: 0;
+          left: 0;
+          right: 0;
+          height: 85vh;
+          width: 100%;
+          border-left: none;
+          border-top: 1px solid #ddd;
+          box-shadow: 0 -2px 14px rgba(0, 0, 0, 0.18);
+          transform: translateY(100%);
+          transition: transform 0.28s ease-out;
+          z-index: 10;
+          border-radius: 12px 12px 0 0;
+        }
+        body.sheet-open #side {
+          transform: translateY(0);
+        }
+        #sheet-footer {
+          display: flex;
+          position: fixed;
+          bottom: 0;
+          left: 0;
+          right: 0;
+          height: 44px;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
+          background: rgba(255, 255, 255, 0.97);
+          border-top: 1px solid #ddd;
+          color: #222;
+          font: 600 13px/1 system-ui, sans-serif;
+          z-index: 9;
+          cursor: pointer;
+        }
+        body.sheet-open #sheet-footer {
+          display: none;
+        }
+        #sheet-close {
+          display: block;
+          position: absolute;
+          top: 8px;
+          right: 10px;
+          z-index: 11;
+          width: 32px;
+          height: 32px;
+          border: none;
+          background: rgba(255, 255, 255, 0.95);
+          border-radius: 50%;
+          font-size: 22px;
+          line-height: 1;
+          cursor: pointer;
+          padding: 0;
+          color: #555;
+        }
+        body.sheet-open #sheet-backdrop {
+          display: block;
+          position: fixed;
+          inset: 0;
+          background: rgba(0, 0, 0, 0.28);
+          z-index: 8;
+        }
+        /* Visual handle at top of sheet to suggest the swipe affordance
+           even though the current implementation is tap-only. */
+        #side::before {
+          content: "";
+          display: block;
+          width: 36px;
+          height: 4px;
+          background: #ccc;
+          border-radius: 2px;
+          margin: 8px auto 4px;
+        }
+      }
+      tr.active td {
+        background: #fff4b0;
+        font-weight: 600;
+      }
+      #controls {
+        position: absolute;
+        top: 12px;
+        left: 12px;
+        z-index: 1;
+        background: rgba(255, 255, 255, 0.96);
+        padding: 10px 12px 9px;
+        border-radius: 6px;
+        box-shadow: 0 1px 5px rgba(0, 0, 0, 0.18);
+        max-width: 300px;
+      }
+      #controls h1 {
+        margin: 0 0 4px;
+        font-size: 15px;
+        line-height: 1.25;
+        font-weight: 700;
+        color: #111;
+      }
+      #controls p {
+        margin: 0 0 8px;
+        color: #555;
+        font-size: 12px;
+        line-height: 1.4;
+      }
+      #controls .toggle-label {
+        font-size: 10px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #666;
+        margin: 8px 0 3px;
+      }
+      #controls .toggle-group {
+        display: flex;
+        gap: 3px;
+        flex-wrap: wrap;
+      }
+      button {
+        font: inherit;
+        padding: 4px 9px;
+        border: 1px solid #888;
+        background: #fff;
+        border-radius: 4px;
+        cursor: pointer;
+      }
+      .toggle-group button {
+        padding: 4px 8px;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      button.active {
+        background: #333;
+        color: #fff;
+        border-color: #333;
+      }
+      #side header {
+        padding: 16px 16px 14px;
+        border-bottom: 1px solid #ddd;
+      }
+      #side header .logos {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        margin-bottom: 14px;
+      }
+      #side header .logos img.site-logo {
+        height: 38px;
+        width: auto;
+      }
+      #side header .logos svg.geocodio {
+        height: 40px;
+        width: auto;
+      }
+      #side header p {
+        margin: 0;
+        color: #333;
+        font-size: 13px;
+        line-height: 1.55;
+      }
+      #side header p::first-letter {
+        float: left;
+        font-size: 2.4em;
+        line-height: 0.92;
+        font-weight: 700;
+        color: #111;
+        padding: 0.04em 0.08em 0 0;
+      }
+      #side header p a {
+        color: #1764ab;
+      }
+      #side .section-header {
+        padding: 14px 16px 0;
+      }
+      #side .section-header h2 {
+        margin: 0;
+        font-size: 16px;
+      }
+      #side .section-header p {
+        margin: 6px 0 0;
+        color: #555;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .summary {
+        padding: 14px 16px 24px;
+      }
+      .summary section {
+        margin-bottom: 22px;
+      }
+      .summary section h3 {
+        margin: 0 0 10px;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #555;
+      }
+      .summary .stat-row {
+        display: flex;
+        justify-content: space-between;
+        font-size: 13px;
+        padding: 5px 0;
+        border-bottom: 1px dotted #eee;
+      }
+      .summary .stat-row .label {
+        color: #333;
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        padding-right: 8px;
+      }
+      .summary .stat-row .val {
+        font-variant-numeric: tabular-nums;
+        color: #111;
+      }
+      .summary .top-addresses .note {
+        margin: -4px 0 8px;
+        font-size: 12px;
+        color: #777;
+      }
+      .summary .top-addresses table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      .summary .top-addresses td {
+        padding: 5px 6px;
+        text-align: left;
+        border-bottom: 1px solid #eee;
+        white-space: nowrap;
+      }
+      .summary .top-addresses td.addr {
+        white-space: normal;
+        word-break: break-word;
+      }
+      .summary .top-addresses td.num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        color: #555;
+      }
+      .summary .top-addresses tr.top-addr-row {
+        cursor: pointer;
+      }
+      .summary .top-addresses tr.top-addr-row:hover td {
+        background: #f0f6fc;
+      }
+      .summary .show-more {
+        margin-top: 8px;
+        width: 100%;
+        padding: 6px;
+        font-size: 12px;
+        background: #f4f4f4;
+        border-color: #ccc;
+      }
+      .summary .show-more:hover {
+        background: #ebebeb;
+      }
+      .summary .wart {
+        background: #fff8db;
+        border-left: 3px solid #d4a017;
+        padding: 12px 14px;
+        font-size: 13px;
+        margin: 0 0 22px;
+        line-height: 1.5;
+      }
+      .summary .wart b {
+        font-variant-numeric: tabular-nums;
+      }
+      #side footer {
+        border-top: 1px solid #ddd;
+        padding: 8px 14px;
+        font-size: 11px;
+        color: #777;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      #side footer .powered-by {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      #side footer .powered-by svg {
+        height: 14px;
+        width: auto;
+      }
+      #table-wrap {
+        padding: 4px 0 24px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+      th,
+      td {
+        padding: 5px 8px;
+        text-align: left;
+        border-bottom: 1px solid #eee;
+        white-space: nowrap;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: #f4f4f4;
+        font-weight: 600;
+      }
+      td.num,
+      th.num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      tr.hover td {
+        background: #ffe;
+      }
+      tr {
+        cursor: pointer;
+      }
+      tr:hover td {
+        background: #f0f6fc;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="map">
+        <div id="controls">
+          <h1>San Diego County Stops by Law Enforcement</h1>
+          <p>
+            Data reported under California's
+            <a href="https://oag.ca.gov/ab953" target="_blank" rel="noopener">
+              Race and Identity Profiling Act</a>.
+          </p>
+          <div class="toggle-label">Year</div>
+          <div class="toggle-group" id="year-toggle">
+            <button data-year="all">All</button>
+          </div>
+          <div class="toggle-label">Overlay</div>
+          <div class="toggle-group" id="overlay-toggle">
+            <button data-overlay="none" class="active">None</button>
+            <button data-overlay="tract">Tracts</button>
+          </div>
+        </div>
+      </div>
+      <aside id="side">
+        <header>
+          <div class="logos">
+            <svg
+              class="geocodio"
+              aria-label="Geocodio"
+              viewBox="0 0 813 253"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <path d="M86.572 186.097C87.6352 185.511 118.981 153.916 121.474 151.466L133.132 139.691L113.555 120.309L86.572 147.187C84.5388 145.507 82.6502 143.66 80.926 141.665C73.8035 133.96 69.7957 123.896 69.6766 113.416C69.5575 102.936 73.3354 92.7833 80.2809 84.9189C87.2265 77.0545 96.847 72.0359 107.285 70.8322C117.723 69.6285 128.237 72.325 136.799 78.4011C140.106 80.6931 143.026 83.4951 145.451 86.7022C151.517 94.4677 154.697 104.09 154.45 113.932C154.203 123.774 150.543 133.225 144.094 140.678C142.298 142.762 140.428 144.518 138.412 146.419C123.344 161.413 108.129 176.479 93.1711 191.545L112.712 211C114.435 209.83 163.305 160.681 165.505 158.121C197.254 121.077 181.306 61.5428 133.646 46.3667C123.144 43.0034 111.998 42.1447 101.104 43.8596C90.2094 45.5744 79.8701 49.8149 70.9174 56.2403C67.5378 58.7141 64.3513 61.4402 61.3853 64.3951C50.6826 75.6104 44.0013 90.0429 42.3832 105.442C40.765 120.842 44.301 136.343 52.4398 149.528C54.6983 153.077 57.223 156.451 59.9921 159.621L68.7177 168.434C73.4837 173.188 81.9892 182.074 86.462 186.133" fill="#E62B28"></path>
+              <path d="M340.548 113.201C340.548 111.456 340.312 109.757 339.84 108.106C339.415 106.454 338.684 104.991 337.646 103.718C336.655 102.396 335.334 101.335 333.682 100.533C332.031 99.7305 330.026 99.3294 327.666 99.3294C323.514 99.3294 320.259 100.533 317.899 102.939C315.54 105.298 313.983 108.719 313.228 113.201H340.548ZM312.945 125.941C313.653 132.075 315.517 136.534 318.536 139.318C321.556 142.055 325.449 143.423 330.214 143.423C332.762 143.423 334.956 143.116 336.797 142.503C338.637 141.889 340.265 141.205 341.68 140.45C343.143 139.695 344.464 139.011 345.644 138.398C346.87 137.784 348.144 137.478 349.465 137.478C351.211 137.478 352.532 138.115 353.429 139.389L359.799 147.245C357.534 149.84 355.08 151.963 352.438 153.615C349.843 155.219 347.153 156.493 344.37 157.437C341.633 158.333 338.873 158.946 336.089 159.277C333.352 159.654 330.733 159.843 328.233 159.843C323.09 159.843 318.253 159.017 313.724 157.366C309.241 155.667 305.301 153.166 301.904 149.863C298.554 146.561 295.888 142.456 293.906 137.548C291.972 132.641 291.004 126.932 291.004 120.421C291.004 115.514 291.83 110.866 293.482 106.478C295.18 102.09 297.587 98.2442 300.701 94.9413C303.862 91.6384 307.66 89.0197 312.096 87.0851C316.578 85.1506 321.627 84.1833 327.242 84.1833C332.102 84.1833 336.537 84.9382 340.548 86.4481C344.605 87.958 348.074 90.1521 350.952 93.0303C353.877 95.9085 356.142 99.4473 357.746 103.647C359.398 107.799 360.223 112.517 360.223 117.802C360.223 119.453 360.153 120.798 360.011 121.836C359.87 122.874 359.61 123.7 359.233 124.313C358.855 124.927 358.336 125.351 357.675 125.587C357.062 125.823 356.26 125.941 355.269 125.941H312.945Z" fill="#E62B28"></path>
+              <path d="M401.07 84.1833C406.638 84.1833 411.71 85.0562 416.287 86.802C420.864 88.5478 424.78 91.0486 428.036 94.3043C431.339 97.56 433.887 101.523 435.68 106.195C437.52 110.819 438.44 116.033 438.44 121.836C438.44 127.687 437.52 132.972 435.68 137.69C433.887 142.361 431.339 146.348 428.036 149.651C424.78 152.907 420.864 155.431 416.287 157.224C411.71 158.97 406.638 159.843 401.07 159.843C395.455 159.843 390.336 158.97 385.712 157.224C381.135 155.431 377.171 152.907 373.821 149.651C370.518 146.348 367.947 142.361 366.107 137.69C364.314 132.972 363.417 127.687 363.417 121.836C363.417 116.033 364.314 110.819 366.107 106.195C367.947 101.523 370.518 97.56 373.821 94.3043C377.171 91.0486 381.135 88.5478 385.712 86.802C390.336 85.0562 395.455 84.1833 401.07 84.1833ZM401.07 143.564C406.119 143.564 409.823 141.795 412.182 138.256C414.588 134.67 415.791 129.244 415.791 121.978C415.791 114.711 414.588 109.309 412.182 105.77C409.823 102.231 406.119 100.462 401.07 100.462C395.88 100.462 392.081 102.231 389.675 105.77C387.269 109.309 386.066 114.711 386.066 121.978C386.066 129.244 387.269 134.67 389.675 138.256C392.081 141.795 395.88 143.564 401.07 143.564Z" fill="#E62B28"></path>
+              <path d="M499.457 102.727C498.796 103.529 498.159 104.166 497.546 104.638C496.932 105.109 496.059 105.345 494.927 105.345C493.842 105.345 492.851 105.086 491.954 104.567C491.105 104.048 490.138 103.482 489.052 102.868C487.967 102.208 486.693 101.618 485.231 101.099C483.768 100.58 481.951 100.32 479.781 100.32C477.091 100.32 474.756 100.816 472.774 101.807C470.839 102.797 469.235 104.213 467.961 106.053C466.687 107.893 465.744 110.158 465.13 112.848C464.517 115.49 464.21 118.486 464.21 121.836C464.21 128.867 465.555 134.269 468.244 138.044C470.981 141.819 474.732 143.706 479.498 143.706C482.046 143.706 484.051 143.399 485.514 142.786C487.024 142.125 488.298 141.418 489.336 140.663C490.374 139.86 491.317 139.129 492.167 138.469C493.063 137.808 494.172 137.478 495.493 137.478C497.239 137.478 498.56 138.115 499.457 139.389L505.826 147.245C503.562 149.84 501.179 151.963 498.678 153.615C496.177 155.219 493.606 156.493 490.963 157.437C488.368 158.333 485.75 158.946 483.107 159.277C480.465 159.654 477.893 159.843 475.393 159.843C470.91 159.843 466.616 158.994 462.511 157.295C458.454 155.596 454.868 153.143 451.753 149.934C448.686 146.679 446.233 142.692 444.393 137.973C442.6 133.255 441.703 127.876 441.703 121.836C441.703 116.552 442.482 111.621 444.039 107.044C445.643 102.42 447.979 98.4329 451.046 95.0828C454.16 91.6856 457.982 89.0197 462.511 87.0851C467.088 85.1506 472.373 84.1833 478.365 84.1833C484.122 84.1833 489.17 85.1034 493.511 86.9436C497.852 88.7838 501.769 91.4732 505.26 95.0121L499.457 102.727Z" fill="#E62B28"></path>
+              <path d="M542.989 84.1833C548.557 84.1833 553.629 85.0562 558.206 86.802C562.783 88.5478 566.699 91.0486 569.955 94.3043C573.258 97.56 575.806 101.523 577.599 106.195C579.439 110.819 580.359 116.033 580.359 121.836C580.359 127.687 579.439 132.972 577.599 137.69C575.806 142.361 573.258 146.348 569.955 149.651C566.699 152.907 562.783 155.431 558.206 157.224C553.629 158.97 548.557 159.843 542.989 159.843C537.374 159.843 532.255 158.97 527.631 157.224C523.054 155.431 519.091 152.907 515.741 149.651C512.438 146.348 509.866 142.361 508.026 137.69C506.233 132.972 505.336 127.687 505.336 121.836C505.336 116.033 506.233 110.819 508.026 106.195C509.866 101.523 512.438 97.56 515.741 94.3043C519.091 91.0486 523.054 88.5478 527.631 86.802C532.255 85.0562 537.374 84.1833 542.989 84.1833ZM542.989 143.564C548.038 143.564 551.742 141.795 554.101 138.256C556.508 134.67 557.711 129.244 557.711 121.978C557.711 114.711 556.508 109.309 554.101 105.77C551.742 102.231 548.038 100.462 542.989 100.462C537.799 100.462 534.001 102.231 531.594 105.77C529.188 109.309 527.985 114.711 527.985 121.978C527.985 129.244 529.188 134.67 531.594 138.256C534.001 141.795 537.799 143.564 542.989 143.564Z" fill="#E62B28"></path>
+              <path d="M631.963 104.991C630.311 103.151 628.518 101.877 626.584 101.17C624.649 100.415 622.62 100.037 620.497 100.037C618.468 100.037 616.604 100.438 614.906 101.24C613.207 102.042 611.721 103.34 610.447 105.133C609.22 106.879 608.253 109.167 607.545 111.998C606.837 114.829 606.483 118.25 606.483 122.261C606.483 126.13 606.766 129.386 607.333 132.028C607.899 134.67 608.677 136.817 609.668 138.469C610.706 140.073 611.933 141.229 613.348 141.937C614.764 142.644 616.345 142.998 618.09 142.998C619.695 142.998 621.134 142.857 622.408 142.574C623.729 142.243 624.932 141.795 626.017 141.229C627.103 140.663 628.117 139.955 629.061 139.106C630.052 138.209 631.019 137.195 631.963 136.062V104.991ZM653.597 53.3968V158.19H640.219C637.483 158.19 635.785 157.484 634.935 155.03L633.237 149.439C631.774 150.996 630.24 152.411 628.636 153.685C627.032 154.959 625.286 156.068 623.399 157.012C621.559 157.908 619.553 158.593 617.383 159.064C615.259 159.583 612.947 159.843 610.447 159.843C606.625 159.843 603.086 158.994 599.83 157.295C596.575 155.596 593.767 153.143 591.408 149.934C589.049 146.726 587.185 142.809 585.817 138.185C584.495 133.514 583.835 128.206 583.835 122.261C583.835 116.787 584.59 111.715 586.1 107.044C587.61 102.326 589.733 98.2677 592.47 94.8705C595.253 91.4261 598.58 88.7366 602.449 86.802C606.318 84.8675 610.588 83.9002 615.259 83.9002C619.081 83.9002 622.29 84.4428 624.885 85.5281C627.48 86.6133 630.292 88.3457 632.416 90.1859V53.3968H653.597Z" fill="#E62B28"></path>
+              <path d="M687.042 84.6118V158.19H664.745V84.6118H687.042Z" fill="#E62B28"></path>
+              <path d="M732.368 84.1833C737.936 84.1833 743.008 85.0562 747.585 86.802C752.162 88.5478 756.078 91.0486 759.334 94.3043C762.637 97.56 765.185 101.523 766.978 106.195C768.818 110.819 769.738 116.033 769.738 121.836C769.738 127.687 768.818 132.972 766.978 137.69C765.185 142.361 762.637 146.348 759.334 149.651C756.078 152.907 752.162 155.431 747.585 157.224C743.008 158.97 737.936 159.843 732.368 159.843C726.754 159.843 721.634 158.97 717.01 157.224C712.433 155.431 708.47 152.907 705.12 149.651C701.817 146.348 699.245 142.361 697.405 137.69C695.612 132.972 694.716 127.687 694.716 121.836C694.716 116.033 695.612 110.819 697.405 106.195C699.245 101.523 701.817 97.56 705.12 94.3043C708.47 91.0486 712.433 88.5478 717.01 86.802C721.634 85.0562 726.754 84.1833 732.368 84.1833ZM732.368 143.564C737.417 143.564 741.121 141.795 743.48 138.256C745.887 134.67 747.09 129.244 747.09 121.978C747.09 114.711 745.887 109.309 743.48 105.77C741.121 102.231 737.417 100.462 732.368 100.462C727.178 100.462 723.38 102.231 720.973 105.77C718.567 109.309 717.364 114.711 717.364 121.978C717.364 129.244 718.567 134.67 720.973 138.256C723.38 141.795 727.178 143.564 732.368 143.564Z" fill="#E62B28"></path>
+              <path d="M242.28 127.131C246.869 127.131 250.177 125.999 252.203 123.734C254.289 121.41 255.332 118.43 255.332 114.794C255.332 111.04 254.289 108.089 252.203 105.944C250.177 103.798 246.869 102.726 242.28 102.726C237.691 102.726 234.354 103.798 232.268 105.944C230.241 108.089 229.228 111.04 229.228 114.794C229.228 116.582 229.467 118.221 229.943 119.711C230.48 121.201 231.284 122.512 232.357 123.644C233.43 124.717 234.771 125.581 236.38 126.237C238.049 126.833 240.015 127.131 242.28 127.131ZM263.735 181.752C263.735 179.547 262.752 177.968 260.785 177.014C258.818 176.001 256.256 175.286 253.097 174.868C249.938 174.451 246.392 174.213 242.459 174.153C238.585 174.034 234.711 173.796 230.837 173.438C229.109 174.63 227.679 175.971 226.546 177.461C225.474 178.891 224.937 180.53 224.937 182.378C224.937 183.689 225.205 184.881 225.742 185.954C226.338 187.026 227.351 187.95 228.781 188.725C230.212 189.5 232.119 190.096 234.503 190.513C236.946 190.99 240.015 191.228 243.71 191.228C247.703 191.228 250.981 190.99 253.544 190.513C256.107 190.036 258.133 189.381 259.623 188.546C261.172 187.712 262.245 186.699 262.841 185.507C263.437 184.374 263.735 183.123 263.735 181.752ZM291.09 88.5117V98.6135C291.09 100.163 290.643 101.385 289.75 102.279C288.915 103.173 287.455 103.858 285.369 104.335L278.664 105.855C279.022 107.166 279.29 108.507 279.469 109.877C279.707 111.248 279.827 112.678 279.827 114.168C279.827 118.817 278.843 122.989 276.876 126.684C274.969 130.379 272.317 133.538 268.92 136.16C265.583 138.723 261.619 140.719 257.03 142.149C252.441 143.52 247.525 144.206 242.28 144.206C240.85 144.206 239.449 144.176 238.078 144.116C236.708 143.997 235.367 143.818 234.056 143.58C232.029 144.831 231.016 146.232 231.016 147.781C231.016 149.331 231.851 150.463 233.519 151.178C235.188 151.834 237.393 152.311 240.135 152.609C242.876 152.847 245.975 153.026 249.432 153.145C252.948 153.205 256.524 153.413 260.159 153.771C263.795 154.069 267.341 154.605 270.798 155.38C274.314 156.155 277.443 157.406 280.184 159.135C282.926 160.863 285.131 163.187 286.799 166.108C288.468 168.968 289.303 172.634 289.303 177.103C289.303 181.275 288.289 185.358 286.263 189.351C284.237 193.344 281.257 196.89 277.323 199.989C273.39 203.088 268.563 205.561 262.841 207.409C257.12 209.316 250.564 210.269 243.174 210.269C235.903 210.269 229.616 209.584 224.311 208.213C219.067 206.843 214.686 205.025 211.17 202.76C207.714 200.555 205.151 197.992 203.482 195.072C201.813 192.152 200.979 189.112 200.979 185.954C200.979 181.841 202.171 178.415 204.555 175.673C206.939 172.932 210.276 170.726 214.567 169.058C212.303 167.687 210.515 165.929 209.203 163.783C207.892 161.638 207.237 158.867 207.237 155.469C207.237 154.099 207.475 152.668 207.952 151.178C208.429 149.629 209.174 148.139 210.187 146.709C211.26 145.219 212.571 143.818 214.12 142.507C215.67 141.196 217.517 140.034 219.663 139.021C214.835 136.458 211.021 133.091 208.22 128.919C205.419 124.687 204.018 119.771 204.018 114.168C204.018 109.52 205.002 105.348 206.969 101.653C208.935 97.8983 211.617 94.7396 215.014 92.1769C218.471 89.5546 222.524 87.5581 227.172 86.1874C231.821 84.757 236.857 84.0419 242.28 84.0419C250.147 84.0419 257.12 85.5318 263.199 88.5117H291.09Z" fill="#E62B28"></path>
+              <path d="M688.198 71.2462C688.914 69.688 689.271 68.0352 689.271 66.2881C689.271 64.4937 688.914 62.8173 688.198 61.259C687.483 59.7008 686.505 58.3313 685.265 57.1508C684.025 55.9703 682.571 55.0495 680.901 54.3884C679.28 53.7273 677.539 53.3968 675.679 53.3968C673.867 53.3968 672.173 53.7273 670.6 54.3884C669.026 55.0495 667.619 55.9703 666.379 57.1508C665.186 58.3313 664.233 59.7008 663.517 61.259C662.849 62.8173 662.516 64.4937 662.516 66.2881C662.516 68.0352 662.849 69.688 663.517 71.2462C664.233 72.7573 665.186 74.1031 666.379 75.2836C667.619 76.4169 669.026 77.3377 670.6 78.046C672.173 78.7071 673.867 79.0377 675.679 79.0377C677.539 79.0377 679.28 78.7071 680.901 78.046C682.571 77.3377 684.025 76.4169 685.265 75.2836C686.505 74.1031 687.483 72.7573 688.198 71.2462Z" fill="#E62B28"></path>
+            </svg>
+            <img
+              class="site-logo"
+              src="site-logo.webp"
+              alt=""
+              aria-hidden="true"
+            />
+          </div>
+          <p id="sidebar-intro">
+            Stops by law enforcement — vehicular and pedestrian — are
+            the most common way people in the US encounter police. This
+            map demonstrates how to use Geocodio and Dagster to
+            efficiently and accurately geocode hundreds of thousands of
+            stop records in San Diego County, including the ~18% with no
+            street info in the source where the only honest geocode is
+            the city centroid.
+            <a href="#" id="post-link">Read the post</a>.
+          </p>
+        </header>
+        <div id="summary" class="summary"></div>
+        <div id="table-wrap" style="display:none">
+          <div class="section-header">
+            <h2 id="table-title">San Diego County stops by law enforcement</h2>
+            <p id="table-sub"></p>
+          </div>
+          <table id="table"></table>
+        </div>
+        <button
+          id="sheet-close"
+          aria-label="Close panel"
+          type="button"
+        >×</button>
+      </aside>
+      <div id="sheet-backdrop" aria-hidden="true"></div>
+      <button id="sheet-footer" type="button" aria-expanded="false">
+        Stats &amp; top addresses
+        <span aria-hidden="true">▲</span>
+      </button>
+    </div>
+
+    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+    <script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
+    <script>
+      const protocol = new pmtiles.Protocol();
+      maplibregl.addProtocol("pmtiles", protocol.tile);
+
+      const POINTS_PMTILES = "stops_geocoded_points.pmtiles";
+      // The slider iterates only specific years (matching YEAR_PARTITIONS
+      // minus the "0023" stratum that ripa_stops_clean drops). The
+      // "all years" view is a separate toggle on top, because the
+      // stops_all source-layer has 4× the points and tippecanoe's
+      // --cluster-densest-as-needed has to expand cluster radii
+      // further to fit tile budgets — making the visual feel busier
+      // than any per-year view. Defaulting to a specific year keeps
+      // the calmer per-year clustering as the landing experience.
+      const YEARS = ["2023", "2024", "2025", "2026"];
+      const ALL_LAYERS = [...YEARS, "all"];
+      const SOURCE_LAYER_FOR = (y) => (y === "all" ? "stops_all" : `stops_${y}`);
+      let selectedYear = "all";
+      const OVERLAYS = {
+        tract: {
+          pmtiles: "tract_overlay.pmtiles",
+          sourceLayer: "tracts",
+          idKey: "tract_geoid",
+          sidecar: "stops_by_tract.json",
+          rowKey: "tract_geoid",
+          nameKey: "tract_name",
+          columns: [
+            { key: "rank", label: "#", num: true },
+            { key: "tract_name", label: "Tract" },
+            { key: "stop_count", label: "Stops", num: true },
+            { key: "total_pop", label: "Pop", num: true },
+            {
+              key: "median_household_income",
+              label: "Med HH inc",
+              num: true,
+              money: true,
+            },
+          ],
+          title: "Stops per tract · with ACS economics",
+          sub:
+            "Geocodio's census + acs-economics appends ride alongside each " +
+            "geocoded point. No PostGIS, no Census API call.",
+        },
+        // State Assembly + Senate overlays were dropped in the reference's
+        // ticket-87 promotion: their OCD-id -> Census-GEOID crosswalk is the
+        // complexity the scaffold sheds (cartography.py's stateleg stubs).
+      };
+
+      const sidecarCache = {};
+      let activeOverlay = "none";
+      let activeFeature = null; // {name, rowKey} — persistent selection
+      let pipelineSummary = null;
+      let topAddresses = null;
+      let topAddressesExpanded = false;
+      // How many rows to show before the "Show more" expander kicks in.
+      const TOP_ADDRESSES_COLLAPSED = 5;
+
+      fetch("pipeline_summary.json")
+        .then((r) => r.json())
+        .then((data) => {
+          pipelineSummary = data;
+          if (activeOverlay === "none") renderSummary();
+        })
+        .catch(() => {
+          // Sidecar may not be materialized yet; show a hint.
+          document.getElementById("summary").innerHTML =
+            '<div class="wart">Materialize <code>pipeline_summary_json</code> to populate this panel.</div>';
+        });
+
+      fetch("top_addresses.json")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          topAddresses = data;
+          if (activeOverlay === "none") renderSummary();
+        })
+        .catch(() => {
+          // Optional sidecar — silent if missing.
+        });
+
+      const map = new maplibregl.Map({
+        container: "map",
+        // OpenFreeMap Positron — free, no API key, neutral light theme
+        // that doesn't compete with the data. Ships its own glyphs and
+        // sprites. We insert our data layers UNDER its label layers
+        // via `beforeId` so street and place names stay legible on
+        // top of polygons and dots.
+        style: "https://tiles.openfreemap.org/styles/positron",
+        center: [-117.16, 32.85],
+        zoom: 9,
+      });
+
+      map.on("load", async () => {
+        // Find the basemap's first proper label layer; we insert all
+        // our data layers BEFORE it so street/place names stay on
+        // top. (Some basemaps put non-label symbols early — e.g.
+        // road arrows — so we filter by text-field rather than just
+        // by symbol type.)
+        const firstLabel = map
+          .getStyle()
+          .layers.find(
+            (l) =>
+              l.type === "symbol" && l.layout && l.layout["text-field"]
+          )?.id;
+
+        // Overlays are registered BEFORE points so the points render
+        // on top — maplibre stacks layers in addLayer order. The
+        // overlay polygons are reference context; the points carry
+        // the actual signal.
+        for (const [key, ov] of Object.entries(OVERLAYS)) {
+          map.addSource(`overlay-${key}`, {
+            type: "vector",
+            url: `pmtiles://${ov.pmtiles}`,
+            promoteId: ov.idKey,
+          });
+          map.addLayer({
+            id: `overlay-${key}-fill`,
+            type: "fill",
+            source: `overlay-${key}`,
+            "source-layer": ov.sourceLayer,
+            layout: { visibility: "none" },
+            // Tract overlay stays neutral — no choropleth. The points
+            // already show density; the polygon fill is just
+            // reference context (and a target for hover/click).
+            // Assembly/senate keep count-based fill: bigger polygons,
+            // fewer of them, less visual competition with the dots.
+            paint:
+              key === "tract"
+                ? {
+                    "fill-color": "#94a3b8",
+                    "fill-opacity": 0.12,
+                  }
+                : {
+                    "fill-color": [
+                      "interpolate",
+                      ["linear"],
+                      ["coalesce", ["feature-state", "stop_count"], 0],
+                      0, "#f7fbff",
+                      5, "#c6dbef",
+                      20, "#6baed6",
+                      50, "#2171b5",
+                      200, "#08306b",
+                    ],
+                    "fill-opacity": 0.45,
+                  },
+          }, firstLabel);
+          map.addLayer({
+            id: `overlay-${key}-line`,
+            type: "line",
+            source: `overlay-${key}`,
+            "source-layer": ov.sourceLayer,
+            layout: { visibility: "none" },
+            paint: {
+              "line-color": [
+                "case",
+                ["boolean", ["feature-state", "active"], false],
+                "#b8390e",
+                "#333",
+              ],
+              "line-width": [
+                "case",
+                ["boolean", ["feature-state", "active"], false],
+                4,
+                ["boolean", ["feature-state", "hover"], false],
+                3,
+                0.5,
+              ],
+            },
+          }, firstLabel);
+        }
+
+        // PMTiles end-to-end for points. One source, multiple
+        // source-layers (one per year + a stops_all layer). For each
+        // year we register three map layers (cluster fill, cluster
+        // count, unclustered point) all pointing at that year's
+        // source-layer. updateYear() flips visibility.
+        map.addSource("points", {
+          type: "vector",
+          url: `pmtiles://${POINTS_PMTILES}`,
+        });
+        // One dot layer per year + an "all" layer. Tippecanoe clusters
+        // at every zoom with --cluster-maxzoom=15, so every feature is
+        // potentially a cluster; singletons survive without a
+        // point_count and we default that to 1 for size/color
+        // expressions.
+        for (const y of ALL_LAYERS) {
+          map.addLayer({
+            id: `points-${y}-dots`,
+            type: "circle",
+            source: "points",
+            "source-layer": SOURCE_LAYER_FOR(y),
+            layout: { visibility: "none" },
+            paint: {
+              // Single-hue sequential blue ramp — singletons get the
+              // lightest blue, clusters darken with point_count.
+              // No red singletons (which read as "alert" or "outlier"
+              // when they're just one stop).
+              "circle-color": [
+                "step",
+                ["coalesce", ["get", "point_count"], 1],
+                "#6baed6",
+                2, "#4292c6",
+                10, "#2171b5",
+                50, "#08519c",
+                200, "#08306b",
+              ],
+              // More dramatic min→max so a 1000-stop cluster
+              // visually dominates a 5-stop cluster instead of
+              // looking similar size. Singletons stay as small dots
+              // (3px); the biggest clusters go up to ~52px.
+              "circle-radius": [
+                "interpolate",
+                ["linear"],
+                ["coalesce", ["get", "sqrt_point_count"], 1],
+                1, 3,
+                3, 5,
+                10, 9,
+                25, 16,
+                50, 28,
+              ],
+              "circle-stroke-width": 1,
+              "circle-stroke-color": "#fff",
+              // Low opacity so adjacent clusters reveal each other
+              // through overlap — cooler-looking and more honest
+              // about density at the citywide zoom.
+              "circle-opacity": 0.55,
+            },
+          }, firstLabel);
+          // (Numeric count labels removed — too busy at city zoom.
+          // Cluster size already encodes magnitude; the tooltip on
+          // hover gives the exact number.)
+        }
+
+        // (OpenFreeMap Bright's label layers are already in the
+        // basemap style; we inserted everything above with beforeId
+        // pointing at the first label, so the basemap labels render
+        // on top of the data automatically.)
+
+        // Tooltip on dot hover. Per-year active dot layer gets the
+        // mousemove handler; tippecanoe's cluster representatives
+        // carry point_count, singletons don't — branch on that for
+        // the tooltip content.
+        const popup = new maplibregl.Popup({
+          closeButton: false,
+          closeOnClick: false,
+          offset: 8,
+        });
+        for (const y of ALL_LAYERS) {
+          map.on("mousemove", `points-${y}-dots`, (e) => {
+            if (y !== activeYear() || !e.features.length) return;
+            map.getCanvas().style.cursor = "pointer";
+            const f = e.features[0];
+            const p = f.properties || {};
+            const html =
+              p.point_count && p.point_count > 1
+                ? `<b>${p.point_count} stops</b>` +
+                  (y !== "all" ? ` in ${y}` : " across all years")
+                : `<b>1 stop</b>` +
+                  (p.address
+                    ? `<br/><span class="addr">~${escape(p.address)}</span>`
+                    : "") +
+                  (p.year ? `<br/>Year: ${escape(p.year)}` : "") +
+                  (p.stoptype
+                    ? `<br/>Stop type: ${escape(p.stoptype)}`
+                    : "") +
+                  (p.cfs === "1"
+                    ? `<br/>In response to call for service`
+                    : "") +
+                  (p.beat ? `<br/>Beat: ${escape(p.beat)}` : "") +
+                  (p.accuracy_type
+                    ? `<br/>Match: ${escape(p.accuracy_type)}`
+                    : "") +
+                  (p.tract_geoid
+                    ? `<br/>Tract: ${escape(p.tract_geoid)}`
+                    : "");
+            popup
+              .setLngLat(f.geometry.coordinates.slice())
+              .setHTML(html)
+              .addTo(map);
+          });
+          map.on("mouseleave", `points-${y}-dots`, () => {
+            map.getCanvas().style.cursor = "";
+            popup.remove();
+          });
+        }
+
+        // Wire map → table interactions for each overlay (the reverse
+        // direction is wired per-row in renderTable). The handlers
+        // no-op unless the overlay is the active one.
+        for (const name of Object.keys(OVERLAYS)) {
+          map.on("mousemove", `overlay-${name}-fill`, (e) => {
+            if (activeOverlay !== name || !e.features.length) return;
+            map.getCanvas().style.cursor = "pointer";
+            const key = rowKeyForFeature(name, e.features[0]);
+            if (key) highlightTableRow(name, key);
+          });
+          map.on("mouseleave", `overlay-${name}-fill`, () => {
+            map.getCanvas().style.cursor = "";
+            clearHover();
+          });
+          map.on("click", `overlay-${name}-fill`, (e) => {
+            if (activeOverlay !== name || !e.features.length) return;
+            const key = rowKeyForFeature(name, e.features[0]);
+            if (key) {
+              setActiveFeature(name, key);
+              scrollTableRowIntoView(name, key);
+            }
+          });
+        }
+        // Click on empty map (no overlay feature) clears active.
+        map.on("click", (e) => {
+          if (activeOverlay === "none") return;
+          const hits = map.queryRenderedFeatures(e.point, {
+            layers: [`overlay-${activeOverlay}-fill`],
+          });
+          if (!hits.length) clearActiveFeature();
+        });
+
+        const yearGroup = document.getElementById("year-toggle");
+        for (const y of YEARS) {
+          const btn = document.createElement("button");
+          btn.dataset.year = y;
+          btn.textContent = y;
+          yearGroup.appendChild(btn);
+        }
+        // Default to the most-recent year in the data; fall back to
+        // "All" only if no point layers materialized.
+        selectedYear = YEARS.length ? YEARS[YEARS.length - 1] : "all";
+        for (const b of yearGroup.querySelectorAll("button")) {
+          b.classList.toggle("active", b.dataset.year === selectedYear);
+        }
+        yearGroup.addEventListener("click", (e) => {
+          const btn = e.target.closest("button[data-year]");
+          if (!btn) return;
+          selectedYear = btn.dataset.year; // "all" or e.g. "2025"
+          for (const b of yearGroup.querySelectorAll("button")) {
+            b.classList.toggle("active", b === btn);
+          }
+          updateYear();
+        });
+        updateYear();
+      });
+
+      function activeYear() {
+        return selectedYear;
+      }
+
+      function updateYear() {
+        const year = activeYear();
+        for (const y of ALL_LAYERS) {
+          const vis = y === year ? "visible" : "none";
+          map.setLayoutProperty(`points-${y}-dots`, "visibility", vis);
+        }
+        if (activeOverlay !== "none") {
+          applySidecar(activeOverlay);
+        }
+      }
+
+      for (const btn of document.querySelectorAll("[data-overlay]")) {
+        btn.addEventListener("click", () => {
+          for (const b of document.querySelectorAll("[data-overlay]")) {
+            b.classList.toggle("active", b === btn);
+          }
+          setOverlay(btn.dataset.overlay);
+        });
+      }
+
+      async function setOverlay(name) {
+        // Clear any active feature from a previous overlay before
+        // switching — its identifiers don't apply to the new layer.
+        clearActiveFeature();
+        activeOverlay = name;
+        for (const key of Object.keys(OVERLAYS)) {
+          const vis = key === name ? "visible" : "none";
+          map.setLayoutProperty(`overlay-${key}-fill`, "visibility", vis);
+          map.setLayoutProperty(`overlay-${key}-line`, "visibility", vis);
+        }
+        const summaryEl = document.getElementById("summary");
+        const tableWrap = document.getElementById("table-wrap");
+        if (name === "none") {
+          // Summary lives in the sidebar; the table-wrap (and its
+          // section header) stays hidden until an overlay is picked.
+          tableWrap.style.display = "none";
+          summaryEl.style.display = "block";
+          renderSummary();
+          return;
+        }
+        tableWrap.style.display = "block";
+        summaryEl.style.display = "none";
+        await applySidecar(name);
+      }
+
+      function renderSummary() {
+        const el = document.getElementById("summary");
+        if (!pipelineSummary) return;
+        const s = pipelineSummary;
+        const totalGeocoded = s.totals.rows_geocoded;
+        const place = (s.by_accuracy_type || {}).place || 0;
+        const placePct = totalGeocoded
+          ? ((100 * place) / totalGeocoded).toFixed(1)
+          : "0.0";
+
+        const fmt = (n) => Number(n).toLocaleString();
+        const pct = (n, d) => (d ? ((100 * n) / d).toFixed(1) + "%" : "—");
+
+        const shape = s.by_address_shape || {};
+        const shapeTotal = Object.values(shape).reduce((a, b) => a + b, 0);
+
+        const accuracy = s.by_accuracy_type || {};
+        const accuracyRows = Object.entries(accuracy)
+          .sort((a, b) => b[1] - a[1])
+          .map(
+            ([k, v]) =>
+              `<div class="stat-row"><span class="label">${escape(k)}</span><span class="val">${fmt(v)} (${pct(v, totalGeocoded)})</span></div>`
+          )
+          .join("");
+
+        const yearRows = Object.entries(s.by_year || {})
+          .sort()
+          .map(
+            ([y, n]) =>
+              `<div class="stat-row"><span class="label">${escape(y)}</span><span class="val">${fmt(n)}</span></div>`
+          )
+          .join("");
+
+        const agencyRows = (s.top_agencies || [])
+          .map((a) => {
+            const spellings =
+              a.distinct_name_spellings > 1
+                ? ` <span style="color:#999">(${a.distinct_name_spellings} spellings)</span>`
+                : "";
+            return `<div class="stat-row"><span class="label">${escape(a.label || a.ori || "(unknown)")}${spellings}</span><span class="val">${fmt(a.count)}</span></div>`;
+          })
+          .join("");
+
+        const stopType = s.by_stop_type || {};
+        const stopTypeTotal = Object.values(stopType).reduce(
+          (a, b) => a + b,
+          0
+        );
+        const stopTypeRows = Object.entries(stopType)
+          .sort((a, b) => b[1] - a[1])
+          .map(
+            ([k, v]) =>
+              `<div class="stat-row"><span class="label">${escape(k || "(blank)")}</span><span class="val">${fmt(v)} (${pct(v, stopTypeTotal)})</span></div>`
+          )
+          .join("");
+
+        const cfs = s.by_cfs || {};
+        const cfsTotal = Object.values(cfs).reduce((a, b) => a + b, 0);
+        const officerInitiated = cfs["0"] || 0;
+        const callDriven = cfs["1"] || 0;
+
+        el.innerHTML = `
+          <div class="wart">
+            <b>${placePct}%</b> of stops resolve only to a city
+            centroid — the source data has no block or street for
+            those rows. Cause unknown: could be an unfilled form
+            field, a GPS dropout, an ingestion glitch, a redaction
+            policy. The map filters them out (they'd pile up at one
+            location); tract aggregations drop them too. The signal
+            stays surfaced here.
+          </div>
+          <section>
+            <h3>Totals</h3>
+            <div class="stat-row"><span class="label">Rows (clean)</span><span class="val">${fmt(s.totals.rows_clean)}</span></div>
+            <div class="stat-row"><span class="label">Rows geocoded</span><span class="val">${fmt(totalGeocoded)}</span></div>
+            <div class="stat-row"><span class="label">Years covered</span><span class="val">${(s.totals.years_covered || []).join(", ")}</span></div>
+          </section>
+          ${renderTopAddresses()}
+          <section>
+            <h3>By year</h3>${yearRows}
+          </section>
+          <section>
+            <h3>Stop type</h3>${stopTypeRows}
+          </section>
+          <section>
+            <h3>Stop trigger</h3>
+            <div class="stat-row"><span class="label">Officer-initiated</span><span class="val">${fmt(officerInitiated)} (${pct(officerInitiated, cfsTotal)})</span></div>
+            <div class="stat-row"><span class="label">In response to call for service</span><span class="val">${fmt(callDriven)} (${pct(callDriven, cfsTotal)})</span></div>
+          </section>
+          <section>
+            <h3>Geocoder accuracy</h3>${accuracyRows}
+          </section>
+          <section>
+            <h3>Address shape (input)</h3>
+            <div class="stat-row"><span class="label">Block + street</span><span class="val">${fmt(shape.block_street || 0)} (${pct(shape.block_street || 0, shapeTotal)})</span></div>
+            <div class="stat-row"><span class="label">City-only fallback</span><span class="val">${fmt(shape.city_only_fallback || 0)} (${pct(shape.city_only_fallback || 0, shapeTotal)})</span></div>
+            <div class="stat-row"><span class="label">Intersection / landmark / highway</span><span class="val">${fmt((shape.intersection || 0) + (shape.landmark || 0) + (shape.highway_exit || 0))}</span></div>
+          </section>
+          <section>
+            <h3>Reporting agency (by ORI)</h3>${agencyRows}
+          </section>
+        `;
+        wireTopAddressClicks();
+      }
+
+      function renderTopAddresses() {
+        if (!topAddresses || !topAddresses.length) return "";
+        const fmt = (n) => Number(n).toLocaleString();
+        const total = topAddresses.length;
+        const visible = topAddressesExpanded
+          ? topAddresses
+          : topAddresses.slice(0, TOP_ADDRESSES_COLLAPSED);
+        const rows = visible
+          .map(
+            (a) => `
+              <tr class="top-addr-row" data-lat="${a.lat}" data-lon="${a.lon}">
+                <td class="addr">${escape(a.formatted || a.stable_address_key)}</td>
+                <td class="num">${fmt(a.stop_count)}</td>
+              </tr>`
+          )
+          .join("");
+        const moreBtn =
+          total > TOP_ADDRESSES_COLLAPSED
+            ? `<button class="show-more" id="top-addr-more">${
+                topAddressesExpanded
+                  ? "Show fewer"
+                  : `Show ${total - TOP_ADDRESSES_COLLAPSED} more`
+              }</button>`
+            : "";
+        return `
+          <section class="top-addresses">
+            <h3>Top addresses by stop count</h3>
+            <p class="note">Place-fallback rows excluded. Click a row to fly the map there.</p>
+            <table>
+              <tbody>${rows}</tbody>
+            </table>
+            ${moreBtn}
+          </section>
+        `;
+      }
+
+      function wireTopAddressClicks() {
+        const moreBtn = document.getElementById("top-addr-more");
+        if (moreBtn) {
+          moreBtn.addEventListener("click", () => {
+            topAddressesExpanded = !topAddressesExpanded;
+            renderSummary();
+          });
+        }
+        for (const tr of document.querySelectorAll(".top-addr-row")) {
+          tr.addEventListener("click", () => {
+            const lat = Number(tr.dataset.lat);
+            const lon = Number(tr.dataset.lon);
+            if (Number.isFinite(lat) && Number.isFinite(lon)) {
+              map.flyTo({ center: [lon, lat], zoom: 17, speed: 1.4 });
+            }
+          });
+        }
+      }
+
+      async function applySidecar(name) {
+        const ov = OVERLAYS[name];
+        document.getElementById("table-title").textContent = ov.title;
+        document.getElementById("table-sub").textContent = ov.sub;
+        if (!sidecarCache[name]) {
+          sidecarCache[name] = await fetch(ov.sidecar).then((r) => r.json());
+        }
+        const year = activeYear();
+        const records =
+          year === "all"
+            ? collapseAllYears(sidecarCache[name], ov.rowKey)
+            : sidecarCache[name].filter(
+                (r) => String(r.year) === String(year)
+              );
+        const sorted = records
+          .slice()
+          .sort((a, b) => (b.stop_count || 0) - (a.stop_count || 0));
+        renderTable(name, sorted);
+        paintOverlay(name, sorted);
+      }
+
+      function collapseAllYears(records, rowKey) {
+        // The sidecar carries one row per (year, key). For the all-time
+        // view we sum stop_count per key and take any-year representative
+        // for demographics — they're constant within key.
+        const byKey = new Map();
+        for (const r of records) {
+          const key = r[rowKey];
+          if (!key) continue;
+          if (!byKey.has(key)) {
+            byKey.set(key, { ...r, stop_count: 0 });
+          }
+          byKey.get(key).stop_count += r.stop_count || 0;
+        }
+        return Array.from(byKey.values());
+      }
+
+      function renderTable(name, rows) {
+        const ov = OVERLAYS[name];
+        const ths = ov.columns
+          .map(
+            (c) =>
+              `<th${c.num ? ' class="num"' : ""}>${escape(c.label)}</th>`
+          )
+          .join("");
+        const trs = rows
+          .map((r, i) => {
+            const cells = ov.columns
+              .map((c) => {
+                let v = c.key === "rank" ? i + 1 : r[c.key];
+                if (c.pct && typeof v === "number")
+                  v = (v * 100).toFixed(1) + "%";
+                else if (c.money && typeof v === "number")
+                  v = "$" + v.toLocaleString();
+                else if (c.num && typeof v === "number")
+                  v = v.toLocaleString();
+                else if (v == null) v = "—";
+                return `<td${c.num ? ' class="num"' : ""}>${escape(
+                  String(v)
+                )}</td>`;
+              })
+              .join("");
+            return `<tr data-key="${escape(r[ov.rowKey])}">${cells}</tr>`;
+          })
+          .join("");
+        document.getElementById("table").innerHTML = `<thead><tr>${ths}</tr></thead><tbody>${trs}</tbody>`;
+        for (const tr of document.querySelectorAll("#table tbody tr")) {
+          tr.addEventListener("click", () => {
+            setActiveFeature(name, tr.dataset.key);
+            flyToFeature(name, tr.dataset.key);
+          });
+          tr.addEventListener("mouseenter", () =>
+            hoverFeature(name, tr.dataset.key, true)
+          );
+          tr.addEventListener("mouseleave", () =>
+            hoverFeature(name, tr.dataset.key, false)
+          );
+        }
+        // Re-apply active class after re-render (year change can swap
+        // the table contents underneath the active selection).
+        if (activeFeature?.name === name) {
+          const tr = document.querySelector(
+            `#table tbody tr[data-key="${CSS.escape(
+              String(activeFeature.rowKey)
+            )}"]`
+          );
+          if (tr) tr.classList.add("active");
+        }
+      }
+
+      function paintOverlay(name, rows) {
+        const ov = OVERLAYS[name];
+        // Clear stale state from this source (year change) — set every
+        // visible feature's state to null first, then layer on the new
+        // values. Visible-features-only is fine; setFeatureState by id
+        // persists across renders.
+        const visible = map.querySourceFeatures(`overlay-${name}`, {
+          sourceLayer: ov.sourceLayer,
+        });
+        for (const f of visible) {
+          map.setFeatureState(
+            { source: `overlay-${name}`, sourceLayer: ov.sourceLayer, id: f.id },
+            { stop_count: 0 }
+          );
+        }
+        for (const r of rows) {
+          const id = lookupFeatureId(name, r[ov.rowKey], r[ov.nameKey]);
+          if (id == null) continue;
+          map.setFeatureState(
+            { source: `overlay-${name}`, sourceLayer: ov.sourceLayer, id },
+            { stop_count: r.stop_count }
+          );
+        }
+      }
+
+      // The sidecar keys by OCD ID (or tract_geoid) but the polygon
+      // tiles key by district_geoid (or tract_geoid). For tracts the
+      // join is direct. For state-leg, we match by district_name —
+      // the polygon's NAMELSAD ("Assembly District 78") matches the
+      // sidecar's district_name reliably.
+      function lookupFeatureId(name, rowKey, rowName) {
+        const ov = OVERLAYS[name];
+        if (name === "tract") return rowKey;
+        const features = map.querySourceFeatures(`overlay-${name}`, {
+          sourceLayer: ov.sourceLayer,
+        });
+        const match = features.find(
+          (f) => f.properties.district_name === rowName
+        );
+        return match ? match.id : null;
+      }
+
+      let hoverIds = [];
+      function hoverFeature(name, rowKey, on) {
+        const ov = OVERLAYS[name];
+        const rowName = sidecarCache[name]
+          ? sidecarCache[name].find((r) => r[ov.rowKey] === rowKey)?.[ov.nameKey]
+          : null;
+        const id = lookupFeatureId(name, rowKey, rowName);
+        if (id == null) return;
+        const ref = {
+          source: `overlay-${name}`,
+          sourceLayer: ov.sourceLayer,
+          id,
+        };
+        if (on) {
+          map.setFeatureState(ref, { hover: true });
+          hoverIds.push(ref);
+        } else {
+          map.setFeatureState(ref, { hover: false });
+          hoverIds = hoverIds.filter((r) => r.id !== id);
+        }
+      }
+
+      // Reverse-lookup: given a polygon feature from the map, find the
+      // identifier the table renders with. For tracts that's the
+      // tract_geoid directly; for state-leg the polygon carries
+      // district_name and we resolve through the sidecar to the
+      // ocd_id the table is keyed by.
+      function rowKeyForFeature(name, feature) {
+        const ov = OVERLAYS[name];
+        if (name === "tract") return feature.properties.tract_geoid;
+        const rec = sidecarCache[name]?.find(
+          (r) => r.district_name === feature.properties.district_name
+        );
+        return rec ? rec[ov.rowKey] : null;
+      }
+
+      function highlightTableRow(name, rowKey) {
+        clearHover();
+        const tr = document.querySelector(
+          `#table tbody tr[data-key="${CSS.escape(String(rowKey))}"]`
+        );
+        if (tr) {
+          tr.classList.add("hover");
+          tr.scrollIntoView({ block: "nearest", behavior: "instant" });
+        }
+        hoverFeature(name, rowKey, true);
+      }
+
+      function clearHover() {
+        for (const tr of document.querySelectorAll("#table tbody tr.hover")) {
+          tr.classList.remove("hover");
+        }
+        for (const ref of hoverIds) {
+          map.setFeatureState(ref, { hover: false });
+        }
+        hoverIds = [];
+      }
+
+      function scrollTableRowIntoView(name, rowKey) {
+        const tr = document.querySelector(
+          `#table tbody tr[data-key="${CSS.escape(String(rowKey))}"]`
+        );
+        if (!tr) return;
+        tr.scrollIntoView({ block: "center", behavior: "instant" });
+      }
+
+      function setActiveFeature(name, rowKey) {
+        clearActiveFeature();
+        activeFeature = { name, rowKey };
+        const ov = OVERLAYS[name];
+        const rowName = sidecarCache[name]?.find(
+          (r) => r[ov.rowKey] === rowKey
+        )?.[ov.nameKey];
+        const id = lookupFeatureId(name, rowKey, rowName);
+        if (id != null) {
+          map.setFeatureState(
+            { source: `overlay-${name}`, sourceLayer: ov.sourceLayer, id },
+            { active: true }
+          );
+        }
+        const tr = document.querySelector(
+          `#table tbody tr[data-key="${CSS.escape(String(rowKey))}"]`
+        );
+        if (tr) tr.classList.add("active");
+      }
+
+      function clearActiveFeature() {
+        if (!activeFeature) return;
+        const { name, rowKey } = activeFeature;
+        const ov = OVERLAYS[name];
+        const rowName = sidecarCache[name]?.find(
+          (r) => r[ov.rowKey] === rowKey
+        )?.[ov.nameKey];
+        const id = lookupFeatureId(name, rowKey, rowName);
+        if (id != null) {
+          map.setFeatureState(
+            { source: `overlay-${name}`, sourceLayer: ov.sourceLayer, id },
+            { active: false }
+          );
+        }
+        document
+          .querySelectorAll("#table tbody tr.active")
+          .forEach((tr) => tr.classList.remove("active"));
+        activeFeature = null;
+      }
+
+      function flyToFeature(name, rowKey) {
+        const ov = OVERLAYS[name];
+        const rowName = sidecarCache[name]
+          ? sidecarCache[name].find((r) => r[ov.rowKey] === rowKey)?.[ov.nameKey]
+          : null;
+        const features = map.querySourceFeatures(`overlay-${name}`, {
+          sourceLayer: ov.sourceLayer,
+        });
+        const match = features.find(
+          (f) =>
+            f.properties[ov.rowKey] === rowKey ||
+            f.properties.district_name === rowName ||
+            f.properties[ov.nameKey] === rowName
+        );
+        if (!match) return;
+        const bounds = new maplibregl.LngLatBounds();
+        const collect = (coords) => {
+          if (typeof coords[0] === "number") bounds.extend(coords);
+          else coords.forEach(collect);
+        };
+        collect(match.geometry.coordinates);
+        if (bounds.isEmpty()) return;
+        map.fitBounds(bounds, { padding: 60, duration: 700 });
+      }
+
+      function escape(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          '"': "&quot;",
+          "'": "&#39;",
+        }[c]));
+      }
+
+      // Mobile bottom-sheet wiring. The CSS keeps these controls
+      // display:none on desktop; the JS only runs handlers when the
+      // user actually taps. setAttribute on aria-expanded so screen
+      // readers track open/close state.
+      const sheetFooter = document.getElementById("sheet-footer");
+      const sheetClose = document.getElementById("sheet-close");
+      const sheetBackdrop = document.getElementById("sheet-backdrop");
+      function openSheet() {
+        document.body.classList.add("sheet-open");
+        sheetFooter.setAttribute("aria-expanded", "true");
+      }
+      function closeSheet() {
+        document.body.classList.remove("sheet-open");
+        sheetFooter.setAttribute("aria-expanded", "false");
+      }
+      sheetFooter.addEventListener("click", openSheet);
+      sheetClose.addEventListener("click", closeSheet);
+      sheetBackdrop.addEventListener("click", closeSheet);
+    </script>
+  </body>
+</html>

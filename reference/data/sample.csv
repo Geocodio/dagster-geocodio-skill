@@ -1,0 +1,11 @@
+UID,ID,ORI,AGENCY,EXPYEARS,STOPDATE,STOPTIME,STOPDURATION,STOPINRESPONSETOCFS,STOPMADEDURINGWELFARECHECK,STOPTYPE,OFFICERASSIGNMENTKEY,ASSIGNMENT,INTERSECTION,BLOCK,LANDMARK,STREET,HIGHWAYEXIT,ISSCHOOL,SCHOOLNAME,CITYNAME,BEAT,BEATNAME,PID,ISSTUDENT,PERCEIVEDLIMITEDENGLISH,PERCEIVEDAGE,PERCEIVEDGENDER,NONBINARYPERSON,PERCEIVEDUNHOUSED,PERCEIVEDSEXUALORIENTATION,PASSENGERINVEHICLE,INSIDERESIDENCE
+186c,186,CA0371100,SDPD,5,2024-12-21,00:02:00,10,0,0,,1,"Patrol, traffic enforcement, field operations",,3200,,MARKET ST,,0,,SAN DIEGO,516,516 Stockton (Central),1,0,0,35,Male,0,0,,,
+260c,260,CA0371100,SDPD,20,2024-12-22,15:55:00,5,0,0,,9,Investigative/detective,,6000,,cardino,,0,,SAN DIEGO,124,124 La Jolla (Northern),1,0,1,20,Female,0,0,,,
+124c,124,CA0371100,SDPD,2,2024-12-19,22:45:00,60,0,0,,1,"Patrol, traffic enforcement, field operations",,3500,,el cajon blvd,,0,,SAN DIEGO,811,811 Normal Heights (Mid-City),1,0,0,30,Male,0,0,,,
+333c,333,CA0371100,SDPD,8,2024-12-23,19:57:00,6,0,0,,1,"Patrol, traffic enforcement, field operations",,8500,,la jolla shores drive,,0,,SAN DIEGO,124,124 La Jolla (Northern),1,0,0,43,Female,0,0,,,
+648c,648,CA0371100,SDPD,19,2023-12-29,20:56:00,45,0,0,,9,Investigative/detective,,7900,,prospect street,,0,,SAN DIEGO,124,124 La Jolla (Northern),1,0,0,25,Male,0,0,,,
+350c,350,CA0371100,SDPD,4,2023-12-24,10:40:00,15,1,0,,1,"Patrol, traffic enforcement, field operations",,5500,,Balboa Ave,,0,,SAN DIEGO,111,111 Clairemont Mesa East (Northern),1,0,0,40,Female,0,0,,,
+463c,463,CA0371100,SDPD,1,2025-12-26,23:47:00,15,0,0,,10,Other,,700,,14th st,,0,,SAN DIEGO,521,521 East Village (Central),1,0,0,45,Male,0,0,,,
+631c,631,CA0371100,SDPD,5,0023-12-29,16:52:00,5,0,0,,1,"Patrol, traffic enforcement, field operations",,3600,,beta,,0,,SAN DIEGO,442,442 Southcrest (Southeastern),1,0,0,40,Male,0,0,,,
+374c,374,CA0371100,SDPD,7,0023-12-25,11:34:00,10,0,0,,1,"Patrol, traffic enforcement, field operations",,0,,,,0,,SAN DIEGO,312,312 Tierra Santa (Eastern),1,0,0,30,Female,0,0,,,
+146325c,146325,CA0371100,SDPD,15,0023-08-20,08:03:00,8,0,False,Vehicular,1,"Patrol, traffic enforcement, field operations",,,,carmel valley rd,,0,,SAN DIEGO,936,936 Torrey Highlands (Northwestern),1,False,False,45,Cisgender Man/Boy,False,False,Straight/Heterosexual,,

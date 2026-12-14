@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read   # paths-filter lists changed files via the PR Files API
+
+jobs:
+  # Always runs. Lints the repo-root code (the skill self-test runner); the
+  # reference sub-projects carry their own ruff config and are excluded at root
+  # (see pyproject.toml) and covered by their own pytest job below.
+  lint:
+    name: lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uvx ruff check .
+      - run: uvx ruff format --check .
+
+  # Detects whether the reference project changed so its (slower) test matrix
+  # only runs when it needs to. lint always runs regardless.
+  changes:
+    name: detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      reference: ${{ steps.filter.outputs.reference }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            reference:
+              - 'reference/**'
+              - '.github/workflows/ci.yml'
+
+  reference:
+    name: reference tests
+    needs: changes
+    if: needs.changes.outputs.reference == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    defaults:
+      run:
+        working-directory: reference
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --extra dev
+      # Replays recorded VCR cassettes — no GEOCODIO_API_KEY needed.
+      - run: uv run pytest

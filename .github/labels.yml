@@ -1,0 +1,58 @@
+# Label taxonomy for dagster-geocodio.
+#
+# Sync to GitHub with a tool like `ghaction-github-labeler` or
+# `crazy-max/ghaction-github-labeler`, or apply by hand once the remote
+# exists. Until then this file is the source of truth.
+
+# --- Workstream ---
+- name: architecture
+  color: "5319e7"
+  description: Architectural decisions and structural changes
+- name: reference
+  color: "0e8a16"
+  description: The runnable Dagster reference pipeline and the library
+- name: skill
+  color: "1d76db"
+  description: The Claude Code filesystem skill
+- name: infra
+  color: "c5def5"
+  description: Tooling, CI, dependencies, repo plumbing
+
+# --- State ---
+- name: needs-design
+  color: "d93f0b"
+  description: Needs a design pass before work starts
+- name: ready
+  color: "0e8a16"
+  description: Ready to be picked up
+- name: in-progress
+  color: "fbca04"
+  description: Someone is actively working on this
+- name: blocked
+  color: "b60205"
+  description: Blocked on another ticket or external decision
+- name: needs-review
+  color: "0052cc"
+  description: PR open, awaiting review
+
+# --- Sizing ---
+- name: "size/xs"
+  color: "e4e4e4"
+  description: A few minutes
+- name: "size/s"
+  color: "cccccc"
+  description: An hour or so
+- name: "size/m"
+  color: "999999"
+  description: A few hours
+- name: "size/l"
+  color: "666666"
+  description: A day-plus; consider splitting
+
+# --- Other ---
+- name: good-first-ticket
+  color: "7057ff"
+  description: A good starting point for a new contributor
+- name: claude-ok
+  color: "bfdadc"
+  description: Safe for a Claude/agent to pick up without checking in first

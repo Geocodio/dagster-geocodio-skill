@@ -1,0 +1,12 @@
+{
+  "name": "geocodio",
+  "owner": { "name": "Geocodio", "email": "support@geocod.io" },
+  "plugins": [
+    {
+      "name": "dagster-geocodio",
+      "source": "./",
+      "description": "Add Geocodio geocoding to a new or existing Dagster pipeline.",
+      "version": "0.1.0"
+    }
+  ]
+}

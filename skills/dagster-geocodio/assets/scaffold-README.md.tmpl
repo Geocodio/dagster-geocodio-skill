@@ -1,0 +1,58 @@
+# {{package_name}} — Geocodio + Dagster pipeline
+
+> {{goal_captured}}
+
+This project was scaffolded by the [`dagster-geocodio`](https://github.com/Geocodio/dagster-geocodio-skill) Claude Code skill. It geocodes addresses through Geocodio, caches responses to keep re-runs free, materializes a partitioned parquet warehouse, and surfaces analytical assets on top.
+
+## Run it
+
+```
+cp .env.example .env       # add your GEOCODIO_API_KEY
+uv sync                    # install deps
+uv run pytest              # smoke test (records a VCR cassette on first run)
+uv run {{dev_command}}     # boot Dagster (components → `dg dev`, Definitions → `dagster dev`); visit the URL it prints
+```
+
+The smoke test hits Geocodio on first run and replays from cassette afterwards. The cassette redacts your API key.
+
+## What's in here
+
+- `src/{{package_name}}/` — the pipeline.
+  - `assets.py` — `geocoded` (the heart) plus analytical assets.
+  - `normalize.py` + `hashing.py` — query normalization + the SHA-256 cache key.
+  - `resources.py` — `GeocodioResource` (wraps the `geocodio` PyPI package).
+  - `cache/` — the `GeocodingCache` protocol + your chosen backend.
+  - `storage.py` — `ParquetIOManager` (path-in / path-out — the asset opens DuckDB, not the IOManager).
+  - `checks.py` — five canonical asset checks, each a SQL query against the asset's parquet.
+  - `definitions.py` — the entrypoint. Components layout: `load_from_defs_folder` plus a `GeocodioComponent` in `components/` that `defs/geocode/defs.yaml` instantiates. Definitions layout: the `Definitions(...)` constructor wiring it all together.
+- `tests/` — `pytest` smoke test + VCR cassette dir.
+- `data/sample.csv` — {{data_source}}.
+- `warehouse/` — parquet output lands here. Git-ignored.
+- `cache/` — geocoding response cache. Git-ignored.
+
+## How the cache works
+
+The cache is a Resource (not an IOManager). The asset orchestrates `cache.get_many → API → cache.put_many` explicitly. Add-only by default — the first response for a normalized query wins. Re-running the pipeline against the same input is free.
+
+See [`skills/dagster-geocodio/concepts/03-cache-policy.md`](https://github.com/Geocodio/dagster-geocodio-skill/blob/main/skills/dagster-geocodio/concepts/03-cache-policy.md) for the full pattern — the four invalidation models, why bulk methods matter, and the SQLite-vs-DuckDB backend tradeoff.
+
+<!-- Keep the "Maps" section below only when cartography (interview 04) is enabled; drop it otherwise. -->
+## Maps
+
+The choropleth assets always export GeoJSON, and additionally write PMTiles vector tiles when the [`tippecanoe`](https://github.com/felt/tippecanoe) binary is on your `PATH` (`brew install tippecanoe`, or build from source). `tippecanoe` is an external system dependency, **not** a Python package — `uv sync` won't install it. Without it the pipeline still runs: it skips the `.pmtiles` output and logs a note, leaving the GeoJSON in place.
+
+**On a remote (`s3://`/`gs://`/`az://`) warehouse:** `tippecanoe` is a local binary and can't write to a remote URL, so the PMTiles step no-ops there too (GeoJSON still lands via DuckDB). Where map artifacts should live — in the warehouse, or staged locally and served from somewhere else — is your call; the pipeline doesn't assume. Build a small staging/upload step if you want tiles in object storage.
+
+## On layout
+
+This project uses the **{{layout}}** layout. Dagster supports two project shapes: the classic `Definitions(...)` constructor (run with `dagster dev`) and the newer `dg` components layout — a `defs.yaml` plus a custom component discovered from a `defs/` folder, run with `dg dev`. The pipeline code (assets, checks, cache, resources) is identical between them; only the wiring shell differs. Re-running the skill against this directory regenerates the scaffold in the other shape; your `cache/`, `warehouse/`, `.env`, and `data/` aren't touched.
+
+## What this skill scaffolded
+
+- **Goal:** {{goal_captured}}
+- **Layout:** {{layout}} (the Dagster shape — `Definitions(...)` constructor vs the `dg` components layout).
+- **Partition axis:** {{partition_axis}}.
+- **Cartography:** {{cartography_enabled}} (polygons + choropleth assets).
+- **Data source:** {{data_source}}.
+
+Re-run the skill against this directory if you want to revisit any of those choices.

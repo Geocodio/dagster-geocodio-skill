@@ -1,0 +1,38 @@
+name: Skill ticket
+description: Work on the Claude Code skill (interview, templates, concepts, self-tests).
+title: "[skill] "
+labels: ["skill", "ready"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What needs to be built or changed in `skill/`?
+    validations:
+      required: true
+  - type: dropdown
+    id: track
+    attributes:
+      label: Interview track
+      description: Which track does this affect?
+      options:
+        - "Track A (new pipeline)"
+        - "Track B (existing pipeline)"
+        - "Both / shared concepts"
+        - "Skill plumbing (SKILL.md, frontmatter, self-tests)"
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: How does a maintainer confirm the skill behaves correctly? Reference a self-test prompt or scenario.
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      options: ["xs", "s", "m", "l"]
+    validations:
+      required: true

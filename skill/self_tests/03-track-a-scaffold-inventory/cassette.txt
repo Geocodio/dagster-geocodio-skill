@@ -1,0 +1,55 @@
+Skill loaded (Track A, definitions layout). Here's the inventory — nothing written to disk.
+
+## File inventory — 24 files
+
+**Project root**
+| Path | Purpose |
+|---|---|
+| `pyproject.toml` | uv-managed project metadata: dagster, dagster-webserver, dagster-duckdb, duckdb, pyarrow, `geocodio-library-python`, python-dotenv, universal-pathlib, usaddress; `dev` extra with pytest, pytest-vcr, ruff. |
+| `README.md` | Generated from the skill's README template — your goal, the CSV upstream, no-partition choice, census append, local warehouse, SQLite cache, and the run/verify commands. |
+| `.env.example` | One line, `GEOCODIO_API_KEY=`; `paths.py` calls `load_dotenv()` so both `dagster dev` and pytest see it. |
+| `.gitignore` | Ignores `warehouse/**/*.parquet`, `warehouse/duckdb.db`, `cache/*.sqlite`, `.env`, and the usual caches — keeps the `.gitkeep`s tracked. |
+
+**Package — `src/chicago_crime/`**
+| Path | Purpose |
+|---|---|
+| `__init__.py` | Empty package marker. |
+| `paths.py` | Single source of truth for `WAREHOUSE_BASE` (`UPath("./warehouse")`) and `SOURCE_CSV` (`./data/chicago_crime_sample.csv`), both env-overridable; calls `load_dotenv()` once. |
+| `normalize.py` | Seven-step regex address pipeline (uppercase, strip `.0`, `&`→`AND`, punctuation to spaces, directional table, USPS street-type table, whitespace collapse) plus `CITY_STATE = ", Chicago, IL"` and `COUNTRY = ""`; `normalize_query()` dispatches for the forward endpoint. |
+| `hashing.py` | Frozen `NormalizedQuery` dataclass and `query_hash()` — SHA-256 over endpoint + address + append fields, the stable cache key. |
+| `resources.py` | `GeocodioResource(ConfigurableResource)` wrapping the official client: `geocode_batch` / `geocode_concurrent`, `appends=["census"]`, batch size 1000, 4 concurrent batches, rate-limit logging. |
+| `storage.py` | `ParquetIOManager(UPathIOManager)` — passes parquet *paths* between assets rather than loading DataFrames; rooted at `WAREHOUSE_BASE`. |
+| `checks.py` | Five check factories: `accuracy_floor_check`, `unmatched_rate_check`, `place_fallback_rate_check`, `append_fields_schema_check`, `expected_behavior_check` — each one SQL SELECT over `read_parquet`, no pandas. |
+| `assets.py` | The graph: `raw_addresses` (CSV→parquet, raw preserved) → `normalized_addresses` (`block` + Chicago anchor) → `geocoded` (cache-checked batch geocode, LEFT JOIN back on `case_number`) → `crimes_per_tract` (counts by `geocoded_tract_geoid`). |
+| `definitions.py` | The `Definitions(...)` export: asset list, check wiring with your thresholds, `GeocodioResource(api_key=EnvVar(...))`, `SQLiteGeocodingCache("./cache/geocoding.sqlite")`, `DuckDBResource`, `ParquetIOManager`. |
+| `cache/__init__.py` | Re-exports `GeocodingCache` and `SQLiteGeocodingCache`. |
+| `cache/protocol.py` | Six-method `runtime_checkable` Protocol (`get`/`get_many`/`put`/`put_many`/`delete`/`iter_responses`) — the seam that lets you swap backends without touching asset code. |
+| `cache/sqlite.py` | SQLite backend: one `(key, query, response, created_at)` table, WAL mode, add-only puts, 5,000-row bulk chunks. |
+
+**Checks fixture**
+| Path | Purpose |
+|---|---|
+| `checks/known_answers.csv` | Header-only stub keyed on `case_number` for `expected_behavior_check`; passes vacuously until you add rows. |
+| `checks/.gitkeep` | Reserves the directory while the CSV is a stub. |
+
+**Tests**
+| Path | Purpose |
+|---|---|
+| `tests/conftest.py` | pytest-vcr config (module-scoped, redacts the `Authorization` header *and* `api_key` param), cassette dir override, and an autouse fixture redirecting `WAREHOUSE_BASE`/`SOURCE_CSV` to tmp + the sample slice. |
+| `tests/test_smoke.py` | One test materializing `raw_addresses → normalized_addresses → geocoded` against the fixture, asserting row count and `geocoded_tract_geoid` / `geocoded_accuracy` / `geocoded_accuracy_type` columns. |
+| `tests/fixtures/cassettes/.gitkeep` | Reserves the VCR cassette dir; the cassette records on your first real `pytest` run. |
+
+**Runtime dirs**
+| Path | Purpose |
+|---|---|
+| `data/sample.csv` | 5–10 row HEAD slice of your 200-row CSV — the offline smoke-test fixture (your real file stays the production default via `SOURCE_CSV`). |
+| `warehouse/.gitkeep` | Reserves `./warehouse` so DuckDB can open `warehouse/duckdb.db` on a fresh clone. |
+| `cache/.gitkeep` | Reserves `./cache`; `geocoding.sqlite` lands at first materialization. |
+
+**Deliberately not scaffolded:** `duckio.py` (local warehouse needs no S3 bootstrap), any `cartography.py` / polygon / GeoJSON assets and the `pygris` dep (tabular only), `cache/duckdb.py` / `cache/remote.py`, `secrets.yaml.example`, and all components-layout files (`defs/geocode/defs.yaml`, `[tool.dg]`).
+
+## Two things worth flagging before you scaffold
+
+**Block-anonymized addresses + forward is the fragile combination here.** `014XX E 68TH ST` isn't a real address — Geocodio typically snaps it to a street or place centroid, which scores *high* accuracy while being a centroid, not a location. That's exactly why `place_fallback_rate_check` is in the inventory (block-level sources legitimately run high on it), and why `unmatched_rate`'s shipped 2% default will likely fail your first run — retune to your observed baseline. If your CSV also carries `latitude`/`longitude` columns (Chicago's crime extract usually does), reverse geocoding gets you the same tract GEOID deterministically and is the stronger pick; I've scaffolded forward as you specified.
+
+**Preflight will stop on a non-empty target.** `./data/chicago_crime_sample.csv` already exists in the target, so the scaffolder's preflight offers abort / overwrite / merge — **merge** is the answer (it writes `data/sample.csv` alongside your file and skips nothing else).

@@ -1,0 +1,31 @@
+name: Architecture ticket
+description: Decision, design doc, or structural change to the library.
+title: "[arch] "
+labels: ["architecture", "needs-design"]
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What problem or question prompted this?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What change or decision is being proposed? List alternatives considered.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact on existing code
+      description: Which modules / docs / tickets are affected? Anything in `ARCHITECTURE.md` to update?
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance
+      description: How will we know the decision is made and reflected in the codebase?
+    validations:
+      required: true

@@ -1,0 +1,82 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# uv / virtualenv
+.venv/
+venv/
+ENV/
+env/
+# Root is not a package (no [project] table); uv regenerates an empty lock here.
+# The real project lock is reference/uv.lock, which IS tracked. Ignore only root.
+/uv.lock
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+.hypothesis/
+
+# Type checkers / linters
+.mypy_cache/
+.ruff_cache/
+.pyre/
+.pytype/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Secrets and local config
+.env
+.env.local
+.env.*.local
+
+# Claude Code local state
+.claude/worktrees/
+.claude/settings.local.json
+
+# Dagster runtime
+dagster_home/
+.tmp_dagster_home_*/
+warehouse/
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite-journal
+data/cache/
+data/local/
+
+# Notebook / Jupyter
+.ipynb_checkpoints/
+
+# Build artifacts
+*.log

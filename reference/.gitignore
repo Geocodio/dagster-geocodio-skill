@@ -1,0 +1,14 @@
+warehouse/**/*.parquet
+warehouse/duckdb.db
+cache/*.sqlite
+cache/*.duckdb
+.env
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.pmtiles
+# Viewer outputs: rewritten by the viewer assets on every materialize.
+web/pipeline_summary.json
+web/stops_by_tract.json
+web/top_addresses.json

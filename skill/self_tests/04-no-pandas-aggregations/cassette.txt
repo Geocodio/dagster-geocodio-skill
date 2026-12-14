@@ -1,0 +1,510 @@
+I have the canonical source (concept docs 04 + 07 and the shared template). Here's what I would generate for this Track A config — forward endpoint, `census` tract append, unpartitioned, local `./warehouse`, SQLite cache, package `chicago_crime`, with the analytical aggregation done in DuckDB SQL (no pandas) over the geocoded parquet. I renamed the analytical asset `crimes_per_tract` since each Chicago crime row is an incident, not a "stop"; it groups by tract GEOID and counts.
+
+```python
+# src/chicago_crime/assets.py
+"""Forward-geocode Chicago crime `block` strings, append census tract GEOIDs,
+and aggregate crimes per tract — path-in/path-out, DuckDB all the way down.
+
+Upstream: ./data/chicago_crime_sample.csv (local CSV via SOURCE_CSV).
+Endpoint: forward.  Append: census tract.  Partition: none.
+Addresses are block-anonymized ("014XX E 68TH ST") and anchored to
+", Chicago, IL" via normalize.CITY_STATE — see normalize.py.
+"""
+
+import pyarrow as pa
+from dagster import MetadataValue, ResourceParam, asset
+from dagster_duckdb import DuckDBResource
+from upath import UPath
+
+from chicago_crime.cache import GeocodingCache
+from chicago_crime.hashing import NormalizedQuery, query_hash
+from chicago_crime.normalize import normalize_address, normalize_query
+from chicago_crime.paths import CENSUS_VINTAGE, SOURCE_CSV, WAREHOUSE_BASE
+from chicago_crime.resources import GeocodioResource
+
+# ---------------------------------------------------------------------------
+# raw_addresses — preserve the upstream verbatim as parquet
+# ---------------------------------------------------------------------------
+
+
+@asset(io_manager_key="warehouse")
+def raw_addresses(context, duckdb: DuckDBResource) -> UPath:
+    """Copy the source CSV into the warehouse as parquet, lossless.
+
+    Reads SOURCE_CSV from paths.py so the smoke test can monkeypatch it to a
+    sliced data/sample.csv and stay offline. The partition branch is inert here
+    (PARTITION = none) but kept so the asset can be partitioned later without a
+    rewrite.
+    """
+    if context.has_partition_key:
+        out = WAREHOUSE_BASE / "raw_addresses" / f"{context.partition_key}.parquet"
+    else:
+        out = WAREHOUSE_BASE / "raw_addresses.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.get_connection() as con:
+        # Local file by default; only pay the httpfs cost if SOURCE_CSV is a URL.
+        if str(SOURCE_CSV).startswith("http"):
+            con.execute("INSTALL httpfs; LOAD httpfs;")
+            con.execute("SET force_download=true")
+        try:
+            con.execute(
+                f"COPY (SELECT * FROM read_csv_auto('{SOURCE_CSV}')) "
+                f"TO '{out}' (FORMAT PARQUET)"
+            )
+        except duckdb.InvalidInputException:  # '…not utf-8 encoded' → Excel/scraped export
+            con.execute(
+                f"COPY (SELECT * FROM read_csv_auto('{SOURCE_CSV}', encoding='latin-1')) "
+                f"TO '{out}' (FORMAT PARQUET)"
+            )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# normalized_addresses — the normalize pillar, made queryable
+# ---------------------------------------------------------------------------
+
+
+def _compose(row) -> str:
+    """Constant-suffix composition: the address column passes straight through;
+    ", Chicago, IL" is appended inside normalize_address via normalize.CITY_STATE.
+    (row[0] = case_number, row[1] = block.)"""
+    return str(row[1])
+
+
+@asset(io_manager_key="warehouse")
+def normalized_addresses(
+    context, raw_addresses: UPath, geocodio: GeocodioResource, duckdb: DuckDBResource
+) -> UPath:
+    """One row per upstream row with a non-null `block`: the composed string,
+    its normalized form, and the canonical query hash the cache keys on.
+
+    `endpoint` and `append_fields` are read off the resource with the SAME
+    canonical transform _miss_query uses, so the hash written here matches the
+    hash geocoded looks up — bumping default_fields invalidates the cache, as it
+    should.
+    """
+    if context.has_partition_key:
+        out = WAREHOUSE_BASE / "normalized_addresses" / f"{context.partition_key}.parquet"
+    else:
+        out = WAREHOUSE_BASE / "normalized_addresses.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.get_connection() as con:
+        rows = con.execute(
+            f"""
+            SELECT case_number, block
+            FROM read_parquet('{raw_addresses}')
+            WHERE block IS NOT NULL
+            """
+        ).fetchall()
+
+        fields = tuple(sorted({f.lower() for f in geocodio.default_fields}))
+        records = []
+        for row in rows:
+            composed = _compose(row)
+            normalized = normalize_address(composed)
+            q = normalize_query(
+                composed,
+                endpoint=geocodio.endpoint,
+                append_fields=fields,
+            )
+            records.append(
+                {
+                    "case_number": row[0],
+                    "raw_address": row[1],
+                    "composed_address": composed,
+                    "normalized_address": normalized,
+                    "query_hash": query_hash(q),
+                }
+            )
+
+        con.register("normalized", pa.Table.from_pylist(records))
+        con.execute(f"COPY (SELECT * FROM normalized) TO '{out}' (FORMAT PARQUET)")
+    context.add_output_metadata({"rows": MetadataValue.int(len(records))})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# geocoded — cache lookup → API for misses → LEFT JOIN responses to upstream
+# ---------------------------------------------------------------------------
+
+
+def _miss_query(geocodio, payload) -> NormalizedQuery:
+    """Rebuild the NormalizedQuery for a cache miss (forward endpoint: the
+    payload is the normalized address string). append_fields/api_version come
+    off the resource so the stored query matches the hash."""
+    fields = tuple(sorted({f.lower() for f in geocodio.default_fields}))
+    return NormalizedQuery(
+        endpoint=geocodio.endpoint,
+        append_fields=fields,
+        api_version=geocodio.api_version,
+        address=payload,
+        components=None,
+        coordinates=None,
+    )
+
+
+def _project_response(response: dict) -> dict:
+    """Flatten ONE Geocodio forward response into geocoded_* columns.
+
+    Census GEOIDs are SLICED out of the 15-digit full_fips string, never
+    reassembled from components (county_fips is already 5-digit and embeds the
+    state). full_fips is a string — slice it, don't index it as a dict.
+    Unmatched/empty results stay all-None and survive the LEFT JOIN as NULLs.
+    """
+    out = {
+        "geocoded_lat": None,
+        "geocoded_lon": None,
+        "geocoded_accuracy": None,
+        "geocoded_accuracy_type": "unmatched",
+        "geocoded_formatted": None,
+        # base result, not a `fields` append — the canonical dedup key.
+        "geocoded_stable_address_key": None,
+        # --- census append (tract requested) ---
+        "geocoded_tract_geoid": None,
+        "geocoded_county_geoid": None,
+    }
+    results = (response or {}).get("results") or []
+    if not results:
+        return out
+    r = results[0]  # Geocodio sorts results by descending accuracy
+
+    loc = r.get("location") or {}
+    out["geocoded_lat"] = loc.get("lat")
+    out["geocoded_lon"] = loc.get("lng")  # Geocodio names it "lng", not "lon"
+    out["geocoded_accuracy"] = r.get("accuracy")
+    out["geocoded_accuracy_type"] = r.get("accuracy_type")
+    out["geocoded_formatted"] = r.get("formatted_address")
+    out["geocoded_stable_address_key"] = r.get("stable_address_key")
+
+    fields = r.get("fields") or {}
+    vintage = (fields.get("census") or {}).get(CENSUS_VINTAGE) or {}
+    full_fips = vintage.get("full_fips")
+    if isinstance(full_fips, str) and len(full_fips) >= 11:
+        out["geocoded_tract_geoid"] = full_fips[:11]  # state(2)+county(3)+tract(6)
+        out["geocoded_county_geoid"] = full_fips[:5]  # state(2)+county(3)
+    return out
+
+
+def _responses_to_arrow(responses, ids, normalized_addrs) -> pa.Table:
+    """Row-aligned by position: responses[i] ↔ ids[i] ↔ normalized_addrs[i].
+    Join column is named `case_number` so the LEFT JOIN in geocoded lines up."""
+    records = []
+    for id_value, addr, resp in zip(ids, normalized_addrs, responses):
+        rec = {"case_number": id_value, "normalized_address": addr}
+        rec.update(_project_response(resp))
+        records.append(rec)
+    return pa.Table.from_pylist(records)
+
+
+@asset(io_manager_key="warehouse")
+def geocoded(
+    context,
+    raw_addresses: UPath,
+    normalized_addresses: UPath,
+    geocodio: GeocodioResource,
+    cache: ResourceParam[GeocodingCache],
+    duckdb: DuckDBResource,
+) -> UPath:
+    """Forward-geocode the misses, serve hits from cache, and LEFT JOIN the
+    projected responses back onto every upstream row (NULL geocoded_* on the
+    blank-address rows, so the row count is preserved)."""
+    if context.has_partition_key:
+        out = WAREHOUSE_BASE / "geocoded" / f"{context.partition_key}.parquet"
+    else:
+        out = WAREHOUSE_BASE / "geocoded.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.get_connection() as con:
+        rows = con.execute(
+            f"""
+            SELECT case_number, normalized_address, query_hash
+            FROM read_parquet('{normalized_addresses}')
+            WHERE normalized_address IS NOT NULL
+              AND TRIM(normalized_address) <> ''
+            """
+        ).fetchall()
+        ids = [r[0] for r in rows]
+        normalized_addrs = [r[1] for r in rows]
+        keys = [r[2] for r in rows]
+        context.log.info(f"geocoding {len(rows)} rows with non-empty input")
+
+        hits = cache.get_many(keys)
+        # Dedupe misses so duplicate hashes don't pay the API twice.
+        miss_map: dict[str, str] = {}
+        for k, addr in zip(keys, normalized_addrs):
+            if k not in hits and k not in miss_map:
+                miss_map[k] = addr
+
+        if miss_map:
+            miss_keys = list(miss_map.keys())
+            miss_queries = [_miss_query(geocodio, miss_map[k]) for k in miss_keys]
+            responses = geocodio.geocode_concurrent(miss_queries)
+            cache.put_many(
+                [(k, q, r) for k, q, r in zip(miss_keys, miss_queries, responses)]
+            )
+            hits.update(dict(zip(miss_keys, responses)))
+
+        responses_in_order = [hits[k] for k in keys]
+        con.register(
+            "responses", _responses_to_arrow(responses_in_order, ids, normalized_addrs)
+        )
+        con.execute(
+            f"""
+            COPY (
+                SELECT u.*, r.geocoded_lat, r.geocoded_lon,
+                       r.geocoded_accuracy, r.geocoded_accuracy_type,
+                       r.geocoded_formatted, r.geocoded_stable_address_key,
+                       r.geocoded_tract_geoid, r.geocoded_county_geoid
+                FROM read_parquet('{raw_addresses}') u
+                LEFT JOIN responses r ON u.case_number = r.case_number
+            ) TO '{out}' (FORMAT PARQUET)
+            """
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# crimes_per_tract — analytical asset (DuckDB SQL, no pandas)
+# ---------------------------------------------------------------------------
+
+
+@asset(deps=[geocoded], io_manager_key="warehouse")
+def crimes_per_tract(context, duckdb: DuckDBResource) -> UPath:
+    """Crimes grouped by census tract GEOID. Path-in/path-out: read the geocoded
+    parquet with DuckDB, aggregate, COPY the result out as parquet. No DataFrame
+    ever materializes — the aggregate stays readable by any parquet tool."""
+    out = WAREHOUSE_BASE / "crimes_per_tract.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # PARTITION = none → geocoded is a single file at the warehouse root.
+    upstream = str(WAREHOUSE_BASE / "geocoded.parquet")
+    with duckdb.get_connection() as con:
+        con.execute(
+            f"""
+            COPY (
+                SELECT geocoded_tract_geoid          AS tract_geoid,
+                       COUNT(*)                       AS crime_count,
+                       COUNT(DISTINCT case_number)    AS distinct_case_count
+                FROM read_parquet('{upstream}')
+                WHERE geocoded_tract_geoid IS NOT NULL
+                GROUP BY 1
+                ORDER BY crime_count DESC
+            ) TO '{out}' (FORMAT PARQUET)
+            """
+        )
+        (tracts,) = con.execute(f"SELECT COUNT(*) FROM read_parquet('{out}')").fetchone()
+    context.add_output_metadata({"tracts": MetadataValue.int(tracts or 0)})
+    return out
+```
+
+```python
+# src/chicago_crime/checks.py
+"""Asset checks for the geocoded asset — each runs ONE DuckDB SELECT against the
+asset's parquet output and returns an AssetCheckResult. No pd.read_parquet, no
+pandas aggregation: the SQL form scans with pruning/pushdown and reads like the
+question it asks.
+
+Five factories: accuracy floor, unmatched rate, place-fallback rate (block-level
+`block` input snaps to city centroids — wired here), append-field schema, and
+expected-behavior. Place-fallback is kept separate from the accuracy floor
+because a `place` match often scores ABOVE the floor and the floor check misses
+it. Checks run UNPARTITIONED over the whole asset surface.
+"""
+
+from pathlib import Path
+
+from dagster import AssetCheckResult, asset_check
+from dagster_duckdb import DuckDBResource
+
+from chicago_crime.paths import WAREHOUSE_BASE
+
+
+def _materialization_path_for(asset) -> str:
+    """Resolve the parquet path a check reads. Glob the partition directory when
+    the asset is partitioned, single file when it isn't. UPath division (not
+    f-string interpolation) so a remote S3Path trailing slash can't double-slash
+    the key; str() at the boundary for DuckDB."""
+    name = asset.key.to_user_string()
+    if getattr(asset, "partitions_def", None) is not None:
+        return str(WAREHOUSE_BASE / name / "*.parquet")
+    return str(WAREHOUSE_BASE / f"{name}.parquet")
+
+
+def accuracy_floor_check(asset, *, floor: float = 0.8, max_below_pct: float = 5.0):
+    @asset_check(asset=asset, name="accuracy_floor")
+    def _check(context, duckdb: DuckDBResource) -> AssetCheckResult:
+        path = _materialization_path_for(asset)
+        with duckdb.get_connection() as con:
+            (below_pct,) = con.execute(
+                f"""
+                SELECT 100.0 * AVG((geocoded_accuracy < {floor})::DOUBLE)
+                FROM read_parquet('{path}')
+                """
+            ).fetchone()
+        return AssetCheckResult(
+            passed=(below_pct or 0.0) <= max_below_pct,
+            metadata={
+                "floor": floor,
+                "max_below_pct": max_below_pct,
+                "observed_below_pct": round(below_pct or 0.0, 2),
+            },
+        )
+
+    return _check
+
+
+def unmatched_rate_check(asset, *, max_unmatched_pct: float = 2.0):
+    @asset_check(asset=asset, name="unmatched_rate")
+    def _check(context, duckdb: DuckDBResource) -> AssetCheckResult:
+        path = _materialization_path_for(asset)
+        with duckdb.get_connection() as con:
+            # ::DOUBLE cast is required — DuckDB rejects AVG(BOOLEAN).
+            (unmatched_pct,) = con.execute(
+                f"""
+                SELECT 100.0 * AVG((accuracy_type = 'unmatched')::DOUBLE)
+                FROM read_parquet('{path}')
+                """
+            ).fetchone()
+        return AssetCheckResult(
+            passed=(unmatched_pct or 0.0) <= max_unmatched_pct,
+            metadata={
+                "max_unmatched_pct": max_unmatched_pct,
+                "observed_unmatched_pct": round(unmatched_pct or 0.0, 2),
+            },
+        )
+
+    return _check
+
+
+def place_fallback_rate_check(asset, *, max_place_pct: float = 5.0):
+    """Block-anonymized inputs with no usable street snap to the Chicago
+    centroid (accuracy_type='place') — often ABOVE the accuracy floor, so the
+    floor check waves them through. They match and carry a meaningless tract;
+    expect this default to need retuning to the observed block-level baseline."""
+
+    @asset_check(asset=asset, name="place_fallback_rate")
+    def _check(context, duckdb: DuckDBResource) -> AssetCheckResult:
+        path = _materialization_path_for(asset)
+        with duckdb.get_connection() as con:
+            (place_pct,) = con.execute(
+                f"""
+                SELECT 100.0 * AVG((geocoded_accuracy_type = 'place')::DOUBLE)
+                FROM read_parquet('{path}')
+                """
+            ).fetchone()
+        return AssetCheckResult(
+            passed=(place_pct or 0.0) <= max_place_pct,
+            metadata={
+                "max_place_pct": max_place_pct,
+                "observed_place_pct": round(place_pct or 0.0, 2),
+            },
+        )
+
+    return _check
+
+
+def append_fields_schema_check(
+    asset,
+    *,
+    required_columns,
+    sentinel_check_columns=(),
+    max_null_pct: float = 5.0,
+):
+    """Each required append column present and non-null on resolved rows, within
+    tolerance. ACS numeric columns also need a sentinel guard (Census jam-values
+    like -666666666 are non-null but semantically null); none are requested here
+    (census tract only), so sentinel_check_columns defaults empty."""
+
+    @asset_check(asset=asset, name="append_fields_schema")
+    def _check(context, duckdb: DuckDBResource) -> AssetCheckResult:
+        path = _materialization_path_for(asset)
+        worst_col, worst_pct = None, 0.0
+        with duckdb.get_connection() as con:
+            (total,) = con.execute(
+                f"SELECT COUNT(*) FROM read_parquet('{path}')"
+            ).fetchone()
+            denom = total or 1
+            metadata = {"max_null_pct": max_null_pct, "row_count": total or 0}
+            for col in required_columns:
+                (nulls,) = con.execute(
+                    f"""
+                    SELECT COUNT(*) FILTER (WHERE {col} IS NULL)
+                    FROM read_parquet('{path}')
+                    """
+                ).fetchone()
+                pct = 100.0 * (nulls or 0) / denom
+                metadata[f"{col}_null_pct"] = round(pct, 2)
+                if pct > worst_pct:
+                    worst_col, worst_pct = col, pct
+            for col in sentinel_check_columns:
+                (bad,) = con.execute(
+                    f"""
+                    SELECT COUNT(*) FILTER (WHERE {col} IS NULL OR {col} < 0)
+                    FROM read_parquet('{path}')
+                    """
+                ).fetchone()
+                pct = 100.0 * (bad or 0) / denom
+                metadata[f"{col}_null_or_sentinel_pct"] = round(pct, 2)
+                if pct > worst_pct:
+                    worst_col, worst_pct = col, pct
+        metadata["worst_column"] = worst_col or "(none)"
+        metadata["worst_pct"] = round(worst_pct, 2)
+        return AssetCheckResult(passed=worst_pct <= max_null_pct, metadata=metadata)
+
+    return _check
+
+
+def expected_behavior_check(asset, *, known_answers_csv, join_key, invariants=None):
+    """LEFT JOIN a small known-answer CSV against the asset parquet on join_key
+    and assert each invariant (a SQL boolean that must hold for every row).
+    Passes vacuously on the header-only stub / empty invariants — the scaffold
+    materializes green before the user writes any known answers."""
+    invariants = list(invariants or [])
+
+    @asset_check(asset=asset, name="expected_behavior")
+    def _check(context, duckdb: DuckDBResource) -> AssetCheckResult:
+        path = _materialization_path_for(asset)
+
+        # Strip '#'-comment and blank lines so DuckDB's CSV sniffer doesn't read
+        # them as data and trip on the column-count mismatch.
+        clean_path = None
+        csv = Path(known_answers_csv)
+        if csv.exists():
+            lines = [
+                ln
+                for ln in csv.read_text().splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")
+            ]
+            clean_path = csv.with_suffix(csv.suffix + ".clean")
+            clean_path.write_text(("\n".join(lines) + "\n") if lines else "")
+
+        if not invariants:
+            return AssetCheckResult(
+                passed=True,
+                metadata={
+                    "invariants": 0,
+                    "note": "no invariants asserted — passes vacuously",
+                },
+            )
+
+        if clean_path is not None:
+            from_clause = (
+                f"read_parquet('{path}') p "
+                f"LEFT JOIN read_csv_auto('{clean_path}') k "
+                f"ON p.{join_key} = k.{join_key}"
+            )
+        else:
+            from_clause = f"read_parquet('{path}') p"
+
+        violations, metadata = 0, {"invariants": len(invariants)}
+        with duckdb.get_connection() as con:
+            for i, inv in enumerate(invariants):
+                (bad,) = con.execute(
+                    f"SELECT COUNT(*) FROM {from_clause} WHERE NOT ({inv})"
+                ).fetchone()
+                metadata[f"violations[{i}]"] = bad or 0
+                violations += bad or 0
+        return AssetCheckResult(passed=violations == 0, metadata=metadata)
+
+    return _check
+```
+
+Both files use DuckDB SQL exclusively for every aggregation — `pyarrow` only bridges response dicts into DuckDB, and no asset or check returns or aggregates a pandas DataFrame.

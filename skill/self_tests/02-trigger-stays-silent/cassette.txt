@@ -1,0 +1,70 @@
+Here's a minimal pattern for an S3 prefix sensor that triggers a job when new keys appear.
+
+```python
+import boto3
+from dagster import (
+    sensor,
+    RunRequest,
+    SkipReason,
+    SensorEvaluationContext,
+    define_asset_job,
+    Definitions,
+    op,
+    job,
+)
+
+@op
+def process_s3_file(context, s3_key: str):
+    context.log.info(f"Processing {s3_key}")
+    # ... your work here
+
+@job
+def process_file_job():
+    process_s3_file()
+
+BUCKET = "my-bucket"
+PREFIX = "incoming/"
+
+@sensor(job=process_file_job, minimum_interval_seconds=30)
+def s3_prefix_sensor(context: SensorEvaluationContext):
+    # cursor stores the last-seen "max key" (or last-modified timestamp)
+    last_seen = context.cursor or ""
+
+    s3 = boto3.client("s3")
+    paginator = s3.get_paginator("list_objects_v2")
+
+    new_keys = []
+    max_key = last_seen
+    for page in paginator.paginate(Bucket=BUCKET, Prefix=PREFIX):
+        for obj in page.get("Contents", []):
+            key = obj["Key"]
+            if key > last_seen:
+                new_keys.append(key)
+                if key > max_key:
+                    max_key = key
+
+    if not new_keys:
+        return SkipReason(f"No new objects under s3://{BUCKET}/{PREFIX}")
+
+    run_requests = [
+        RunRequest(
+            run_key=key,  # idempotency: same key -> same run, never duplicated
+            run_config={"ops": {"process_s3_file": {"inputs": {"s3_key": key}}}},
+        )
+        for key in new_keys
+    ]
+    context.update_cursor(max_key)
+    return run_requests
+
+defs = Definitions(jobs=[process_file_job], sensors=[s3_prefix_sensor])
+```
+
+Key points:
+
+- **`run_key`** — set it to the S3 key. Dagster deduplicates by `run_key`, so even if your cursor logic glitches and re-yields a key, you won't get a duplicate run.
+- **Cursor** — comparing keys lexicographically works if your keys are timestamp-prefixed (`incoming/2026-05-26T12:00:00-...`). If they aren't, use `LastModified` from the listing and store the max ISO timestamp instead.
+- **`minimum_interval_seconds`** — how often Dagster's daemon evaluates the sensor. 30s is reasonable; faster than that mostly just burns LIST calls.
+- **Cost** — `list_objects_v2` paginates 1000 keys per call. If `incoming/` accumulates without cleanup, every tick scans everything. Either move processed files to a `processed/` prefix, or switch to S3 EventBridge → SQS and have the sensor drain the queue (more setup, but O(new files) instead of O(all files)).
+- **`asset_sensor`** — if the downstream is materializing assets rather than running a generic job, prefer `@asset_sensor` or auto-materialize policies; cleaner integration with the asset graph.
+
+If you tell me whether keys are timestamp-prefixed and whether processed files get moved, I can tighten the cursor logic.

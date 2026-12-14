@@ -1,0 +1,35 @@
+# Repo-root tooling config only. This is NOT a Python package — there is
+# no installable library at the root. The runnable Dagster project lives
+# in `reference/` and has its own pyproject.toml.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# reference/ and reference-components/ are independent uv projects with their
+# own pyproject + [tool.ruff] and intentionally aligned teaching formatting.
+# Root tooling lints only the repo-root code (the skill self-test runner).
+#
+# Markdown is excluded deliberately. ruff 0.16 began formatting Python code
+# blocks inside .md, which silently turned every doctrine snippet in
+# skills/ into a lint failure — the CI gate is unpinned
+# (`uvx ruff`), so it broke on a tool release, not on a commit. Those snippets
+# are teaching material with deliberate alignment (trailing comment columns,
+# one-line `...` stubs); auto-formatting them damages what they're for. This
+# restores the scope the comment above always described.
+extend-exclude = ["reference", "reference-components", "*.md"]
+
+[tool.ruff.lint]
+select = [
+  "E",   # pycodestyle errors
+  "W",   # pycodestyle warnings
+  "F",   # pyflakes
+  "I",   # isort
+  "B",   # bugbear
+  "UP",  # pyupgrade
+  "SIM", # simplify
+  "TCH", # type-checking imports
+]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["B011"]

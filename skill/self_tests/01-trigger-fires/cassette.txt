@@ -1,0 +1,5 @@
+Before any technical questions: tell me what you're trying to do and the rough shape of what you're working with. What does this pipeline produce, who uses it, what decision does it feed into? And how often does it refresh — daily / weekly / monthly / one-time / ad-hoc — and roughly how much data are we talking about (a few hundred rows, a few million, a folder of files)?
+
+If the data isn't time-shaped at all — categorical, a single reference table, whatever — just describe its shape instead.
+
+(Skip with "defaults" if you'd rather jump to the structured questions.)

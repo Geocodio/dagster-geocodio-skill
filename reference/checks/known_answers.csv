@@ -1,0 +1,5 @@
+# Replace this stub with rows of known answers. The expected_behavior_check
+# (concepts/04) LEFT JOINs this CSV against the geocoded parquet on the
+# join key (stop_person_key); invariants reference both p.* (parquet) and
+# k.* (CSV) columns as SQL boolean expressions.
+stop_person_key,expected_tract_geoid,expected_county_geoid

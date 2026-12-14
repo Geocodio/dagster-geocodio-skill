@@ -1,0 +1,33 @@
+name: Reference implementation ticket
+description: Work on the runnable Dagster reference pipeline or the underlying library.
+title: "[ref] "
+labels: ["reference", "ready"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What needs to be built or changed?
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What's in, what's out. Reference existing modules in `src/dagster_geocodio/` or `reference/` where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification
+      description: How will we know it works? (test commands, asset materializations, etc.)
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      options: ["xs", "s", "m", "l"]
+    validations:
+      required: true

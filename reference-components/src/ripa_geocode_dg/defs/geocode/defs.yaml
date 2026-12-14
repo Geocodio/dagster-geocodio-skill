@@ -1,0 +1,7 @@
+type: ripa_geocode_dg.components.geocodio_component.GeocodioComponent
+attributes:
+  accuracy_floor: 0.8
+  max_below_pct: 5.0
+  max_unmatched_pct: 2.0
+  max_place_pct: 5.0
+  known_answers_csv: checks/known_answers.csv
