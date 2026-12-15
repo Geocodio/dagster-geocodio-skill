@@ -1,0 +1,5 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Geocodio/yak/main/schemas/preview.schema.json
+port: 3000
+health_probe_path: /server_info
+cold_start: "cd /workspace/reference && uv sync --extra dev && (nohup uv run dagster dev -h 0.0.0.0 -p 3000 > /tmp/dagster.log 2>&1 &) && timeout 120 sh -c 'until curl -sf -o /dev/null http://127.0.0.1:3000/server_info; do sleep 2; done'"
+checkout_refresh: 'cd /workspace/reference && uv sync --extra dev && { pkill -KILL -f "^uv run dagster dev"; pkill -KILL -f "^/workspace/reference/.venv/bin/python (/workspace/reference/.venv/bin/dagster dev|-m dagster)"; rm -rf .tmp_dagster_home_*; timeout 30 sh -c ''while ss -ltn | grep -q ":3000 "; do sleep 1; done''; } ; (nohup uv run dagster dev -h 0.0.0.0 -p 3000 > /tmp/dagster.log 2>&1 &) && timeout 120 sh -c ''until curl -sf -o /dev/null http://127.0.0.1:3000/server_info; do sleep 2; done'''
