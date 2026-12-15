@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Geocodio/yak/main/schemas/config.schema.json
+version: 1
+description: 'Dagster + Geocodio agent skill and reference implementation'
+ci: github_actions
