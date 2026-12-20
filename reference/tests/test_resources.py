@@ -104,6 +104,33 @@ def test_finished_batches_reach_on_batch_before_a_failure_raises(monkeypatch):
     assert stored == ["ADDR 0", "ADDR 1", "ADDR 4", "ADDR 5"]
 
 
+def test_queued_batches_are_cancelled_when_on_batch_raises(monkeypatch):
+    # A failed cache write must not leave the queued batches to run: they would
+    # be billed with nowhere to store the responses.
+    import time
+
+    sent = []
+
+    def fake_batch(self, queries, fields=None):
+        sent.append(queries[0].address)
+        if queries[0].address != "ADDR 0":
+            time.sleep(0.3)  # in flight while on_batch raises for batch 1
+        return [{"echo": q.address} for q in queries]
+
+    def failing_store(queries, responses):
+        raise OSError("cache write failed")
+
+    monkeypatch.setattr(GeocodioResource, "geocode_batch", fake_batch)
+    resource = GeocodioResource(api_key="REDACTED", batch_size=2, max_concurrent_batches=1)
+
+    with pytest.raises(OSError, match="cache write failed"):
+        resource.geocode_concurrent(_queries(8), on_batch=failing_store)
+    # Batch 2 may already be in flight and can't be recalled; batches 3 and 4
+    # were still queued and must never be sent.
+    assert "ADDR 4" not in sent
+    assert "ADDR 6" not in sent
+
+
 class _FlakyClient:
     def __init__(self, failures):
         self.failures = list(failures)

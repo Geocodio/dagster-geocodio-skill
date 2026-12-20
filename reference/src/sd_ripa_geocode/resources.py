@@ -148,7 +148,9 @@ class GeocodioResource(ConfigurableResource):
         for, so it must be stored before a later batch gets the chance to fail.
         If a batch still fails after its retries, the batches already in flight
         finish and reach `on_batch` first, then the first error is raised — the
-        rerun finds them in the cache and pays only for what is left.
+        rerun finds them in the cache and pays only for what is left. If
+        `on_batch` itself raises, or the run is interrupted, the queued batches
+        are cancelled and the error propagates.
         """
         if not queries:
             return []
@@ -163,24 +165,32 @@ class GeocodioResource(ConfigurableResource):
                 pool.submit(self.geocode_batch, chunk, fields): index
                 for index, chunk in enumerate(chunks)
             }
-            for future in as_completed(futures):
-                index = futures[future]
-                if future.cancelled():
-                    continue
-                try:
-                    results[index] = future.result()
-                except Exception as exc:  # noqa: BLE001 -- re-raised below
-                    if first_error is None:
-                        first_error = exc
-                        # Don't start (and pay for) batches still in the queue.
-                        # cancel() per future, NOT pool.shutdown(cancel_futures=
-                        # True): shutdown drops queued items without waking
-                        # as_completed, and this loop would wait forever.
-                        for pending in futures:
-                            pending.cancel()
-                    continue
-                if on_batch is not None:
-                    on_batch(chunks[index], results[index])
+            try:
+                for future in as_completed(futures):
+                    index = futures[future]
+                    if future.cancelled():
+                        continue
+                    try:
+                        results[index] = future.result()
+                    except Exception as exc:  # noqa: BLE001 -- re-raised below
+                        if first_error is None:
+                            first_error = exc
+                            # Don't start (and pay for) batches still in the queue.
+                            # cancel() per future, NOT pool.shutdown(cancel_futures=
+                            # True): shutdown drops queued items without waking
+                            # as_completed, and this loop would wait forever.
+                            for pending in futures:
+                                pending.cancel()
+                        continue
+                    if on_batch is not None:
+                        on_batch(chunks[index], results[index])
+            finally:
+                # Reached with batches still queued only when this loop is cut
+                # short: `on_batch` raised (the cache write failed) or Dagster
+                # interrupted the run. Leaving the `with` block would otherwise
+                # send every queued batch, billed and never stored.
+                for pending in futures:
+                    pending.cancel()
         if first_error is not None:
             raise first_error
         # Indexed by submission order, not completion order, so the flattened
