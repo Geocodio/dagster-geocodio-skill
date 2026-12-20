@@ -31,9 +31,9 @@ class FakeGeocodio:
         self.district = district
         self.unresolved = set(unresolved)
 
-    def geocode_concurrent(self, queries, fields=None):
+    def geocode_concurrent(self, queries, fields=None, on_batch=None):
         self.calls.append(([q.address for q in queries], fields))
-        return [
+        responses = [
             {}
             if q.address in self.unresolved
             else {
@@ -42,6 +42,9 @@ class FakeGeocodio:
             }
             for q in queries
         ]
+        if on_batch is not None:
+            on_batch(queries, responses)
+        return responses
 
 
 def _district(response):

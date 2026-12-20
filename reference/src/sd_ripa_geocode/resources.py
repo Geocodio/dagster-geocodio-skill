@@ -11,10 +11,14 @@ pipeline's previous client) ALSO imports as `geocodio`, exporting
 one in pyproject.toml.
 """
 
-from concurrent.futures import ThreadPoolExecutor
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
+import httpx
 from dagster import ConfigurableResource, get_dagster_logger
 from geocodio import Geocodio
+from geocodio.exceptions import GeocodioServerError
 
 from sd_ripa_geocode.hashing import NormalizedQuery
 from sd_ripa_geocode.paths import CENSUS_VINTAGE
@@ -35,6 +39,11 @@ class GeocodioResource(ConfigurableResource):
     ]
     max_concurrent_batches: int = 4  # published cap ~1,000 requests/min; the response's rate_limit reports yours
     batch_size: int = 1_000          # addresses per batch; up to 9 appends fits the 10k lookups/request ceiling
+    # A batch that hits a 429, a 5xx or a dropped connection is retried this
+    # many times, waiting retry_backoff_seconds * 3**attempt between tries
+    # (5s, 15s, 45s — long enough to outlast a one-minute rate-limit window).
+    max_retries: int = 3
+    retry_backoff_seconds: float = 5.0
 
     # No api_version field: the official client pins /v2 internally and takes no
     # version kwarg. There is nothing to configure and nothing to tag the cache
@@ -88,10 +97,25 @@ class GeocodioResource(ConfigurableResource):
         # no-match raises InvalidRequestError instead of returning matched=False.
         # Batch mode reports no-match as data; single mode reports it as an
         # exception that would kill the whole asset.
-        if self.endpoint == "reverse":
-            response = client.reverse(payloads, fields=fields)
-        else:
-            response = client.geocode(payloads, fields=fields)
+        call = client.reverse if self.endpoint == "reverse" else client.geocode
+        # Hand-rolled retry, not a new dependency: the official client has no
+        # retry option. It raises GeocodioServerError for a 429 and every 5xx;
+        # httpx.TransportError covers timeouts and dropped connections (httpx
+        # ships with the client). A 4xx such as a bad key or a malformed
+        # request is not retried — it would fail the same way again.
+        for attempt in range(self.max_retries + 1):
+            try:
+                response = call(payloads, fields=fields)
+                break
+            except (GeocodioServerError, httpx.TransportError) as exc:
+                if attempt == self.max_retries:
+                    raise
+                wait = self.retry_backoff_seconds * 3**attempt
+                get_dagster_logger().warning(
+                    f"Geocodio batch failed ({exc}); retry {attempt + 1}/"
+                    f"{self.max_retries} in {wait:g}s"
+                )
+                time.sleep(wait)
 
         rl = response.rate_limit
         if rl is not None:
@@ -106,7 +130,10 @@ class GeocodioResource(ConfigurableResource):
         return [r.raw for r in response.results]
 
     def geocode_concurrent(
-        self, queries: list[NormalizedQuery], fields: list[str] | None = None
+        self,
+        queries: list[NormalizedQuery],
+        fields: list[str] | None = None,
+        on_batch: Callable[[list[NormalizedQuery], list[dict]], None] | None = None,
     ) -> list[dict]:
         """Fan `queries` out across `max_concurrent_batches` workers; responses
         come back in the original order.
@@ -115,6 +142,15 @@ class GeocodioResource(ConfigurableResource):
         concurrency cap, so in-flight batches only spend the per-minute request
         budget faster (concepts/06). Each `geocode_batch` call builds its own
         client, so no HTTP session is shared between threads.
+
+        `on_batch(chunk_queries, chunk_responses)` runs on the calling thread as
+        each batch finishes. Pass the cache write here: a finished batch is paid
+        for, so it must be stored before a later batch gets the chance to fail.
+        If a batch still fails after its retries, the batches already in flight
+        finish and reach `on_batch` first, then the first error is raised — the
+        rerun finds them in the cache and pays only for what is left. If
+        `on_batch` itself raises, or the run is interrupted, the queued batches
+        are cancelled and the error propagates.
         """
         if not queries:
             return []
@@ -122,11 +158,41 @@ class GeocodioResource(ConfigurableResource):
             queries[start : start + self.batch_size]
             for start in range(0, len(queries), self.batch_size)
         ]
-        if len(chunks) == 1:
-            return self.geocode_batch(chunks[0], fields)
+        results: list[list[dict] | None] = [None] * len(chunks)
+        first_error: Exception | None = None
         with ThreadPoolExecutor(max_workers=max(1, self.max_concurrent_batches)) as pool:
-            # map() yields in submission order, not completion order, so the
-            # flattened responses stay aligned with `queries`. A batch that
-            # raises re-raises here and fails the asset.
-            batches = list(pool.map(lambda chunk: self.geocode_batch(chunk, fields), chunks))
-        return [response for batch in batches for response in batch]
+            futures = {
+                pool.submit(self.geocode_batch, chunk, fields): index
+                for index, chunk in enumerate(chunks)
+            }
+            try:
+                for future in as_completed(futures):
+                    index = futures[future]
+                    if future.cancelled():
+                        continue
+                    try:
+                        results[index] = future.result()
+                    except Exception as exc:  # noqa: BLE001 -- re-raised below
+                        if first_error is None:
+                            first_error = exc
+                            # Don't start (and pay for) batches still in the queue.
+                            # cancel() per future, NOT pool.shutdown(cancel_futures=
+                            # True): shutdown drops queued items without waking
+                            # as_completed, and this loop would wait forever.
+                            for pending in futures:
+                                pending.cancel()
+                        continue
+                    if on_batch is not None:
+                        on_batch(chunks[index], results[index])
+            finally:
+                # Reached with batches still queued only when this loop is cut
+                # short: `on_batch` raised (the cache write failed) or Dagster
+                # interrupted the run. Leaving the `with` block would otherwise
+                # send every queued batch, billed and never stored.
+                for pending in futures:
+                    pending.cancel()
+        if first_error is not None:
+            raise first_error
+        # Indexed by submission order, not completion order, so the flattened
+        # responses stay aligned with `queries`.
+        return [response for batch in results for response in batch]
