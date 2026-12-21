@@ -69,7 +69,7 @@ class GeocodioResource(ConfigurableResource):
     batch_size: int = 1_000           # addresses per batch (×(1+appends) = lookups, ceiling 10k)
     max_retries: int = 3              # per batch, on 429 / 5xx / dropped connection
     retry_backoff_seconds: float = 5.0  # wait = this × 3**attempt
-    # No api_version: the official client pins /v2 internally, no version kwarg
+    # No api_version: the official client pins the API version internally, no version kwarg
 
     def geocode_batch(
         self,
@@ -91,4 +91,4 @@ class GeocodioResource(ConfigurableResource):
 
 The resource wraps Geocodio's official [`geocodio-library-python`](https://pypi.org/project/geocodio-library-python/) (imports as `from geocodio import Geocodio`), not a hand-rolled `requests` client. PyPI name and import name diverge because the literal `geocodio` PyPI package is unrelated and has broken py3 imports — a `pillow`-ships-`PIL` situation. Don't install the third-party `pygeocodio` beside it: that package also imports as `geocodio`, and whichever lands second wins.
 
-`client.geocode(addresses, fields=...)` returns a `GeocodingResponse` with `.results` (one `GeocodingResult` per input, position-aligned), `.raw`, and `.rate_limit`. The response is not itself a list — go through `.results`. Pass each result's `.raw` to the cache: it's a plain dict, it's already the top result unwrapped, and it's `{}` for an unmatched input. The cache stores JSON, so a cache hit hands the projection a dict no matter what — and the library offers no public `GeocodingResult.from_api()` to rebuild a model from one. Keeping `.raw` everywhere means one shape through cache, projection, and asset.
+`client.geocode(addresses, fields=...)` returns a `GeocodingResponse` with `.results` (one `GeocodingResult` per input, position-aligned), `.raw`, and `.rate_limit`. The response is not itself a list — go through `.results`. Pass each result's `.raw` to the cache: it's a plain dict, it's already the top result unwrapped, and it's `{}` for an unmatched input. The cache stores JSON, so a cache hit hands the projection a dict no matter what. Keeping `.raw` everywhere means one shape through cache, projection, and asset. For typed access, `GeocodingResult.from_api(d)` (client 1.8.0+) rebuilds a model from a stored dict.
