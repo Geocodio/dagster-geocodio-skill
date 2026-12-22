@@ -311,7 +311,9 @@ def _compose(row):
 
 
 @asset(partitions_def=YEAR_PARTITIONS, io_manager_key="warehouse")
-def normalized_addresses(context, raw_addresses: UPath, duckdb: DuckDBResource) -> UPath:
+def normalized_addresses(
+    context, raw_addresses: UPath, geocodio: GeocodioResource, duckdb: DuckDBResource
+) -> UPath:
     out = WAREHOUSE_BASE / "normalized_addresses" / f"{context.partition_key}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     with duckdb.get_connection() as con:
@@ -329,8 +331,16 @@ def normalized_addresses(context, raw_addresses: UPath, duckdb: DuckDBResource) 
         for row in rows:
             composed = _compose(row)
             normalized = normalize_address(composed)
+            # endpoint + append_fields come off the resource, with the SAME
+            # canonical transform _miss_query uses. This hash is the cache key,
+            # so it has to describe the request `geocoded` actually sends: a
+            # hardcoded field list here would leave the key unchanged when
+            # default_fields (or the census vintage inside it) changes, and the
+            # cache would keep serving payloads without the new appends.
             q = normalize_query(
-                composed, endpoint="forward", append_fields=("census", "acs", "cd", "stateleg")
+                composed,
+                endpoint=geocodio.endpoint,
+                append_fields=tuple(sorted({f.lower() for f in geocodio.default_fields})),
             )
             records.append(
                 {
