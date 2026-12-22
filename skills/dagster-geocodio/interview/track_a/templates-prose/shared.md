@@ -909,12 +909,15 @@ def stops_per_tract(context, duckdb: DuckDBResource) -> UPath:
                        COUNT(*)                AS person_count
                 FROM read_parquet('{upstream}')
                 WHERE geocoded_tract_geoid IS NOT NULL
+                  AND COALESCE(geocoded_accuracy_type, '') <> 'place'
                 GROUP BY 1
                 ORDER BY stop_count DESC
             ) TO '{out}' (FORMAT PARQUET)
         """)
     return out
 ```
+
+Exclude `place`-accuracy rows here too. A city-only input snaps to the city centroid, and its GEOID is whichever tract or district that centroid sits in, so counting it inflates one geography with rows that belong nowhere in particular. The `place_fallback_rate` check reports how many rows this drops; the filter is harmless on reverse geocodes, which never return `place`.
 
 `deps=[geocoded]` (not `geocoded: pd.DataFrame`) — preserves Dagster ordering without forcing the IOManager to load. DuckDB reads what the asset needs via `read_parquet(...)` against the upstream's parquet layout and writes the aggregate as parquet via `COPY ... TO`. Path-in/path-out, same as the `geocoded` asset.
 

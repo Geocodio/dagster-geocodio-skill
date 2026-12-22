@@ -311,8 +311,10 @@ both an elementary and a secondary district contributes two rows),
 and `stops_per_state_legislative_district_per_year` similarly emits
 two rows per address (house + senate). Their totals exceed the input
 row count. `stops_per_zip_per_year` totals match input row count;
-`stops_per_tract_per_year` is close (a few addresses don't resolve
-into a tract). The relation to input row count is part of what each
+`stops_per_tract_per_year` runs well under it: rows that don't
+resolve into a tract drop out, and so do place-fallback rows (city-only
+inputs whose centroid tract is meaningless), which in San Diego RIPA
+is roughly one row in six. The relation to input row count is part of what each
 asset means.
 
 **You need cartography polygons when:**

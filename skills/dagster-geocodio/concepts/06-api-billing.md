@@ -8,7 +8,7 @@ Pick the append fields you actually need. If you're aggregating to tract level, 
 
 ## Dedup is the first cost lever
 
-Per-row × per-lookup math gives the **upper bound** on cost. The cache pattern (concepts/03) collapses that down by the input's repeat structure. Real cost is `min(N_rows, N_distinct_normalized_keys) × (1 + appends) × per-lookup-rate`. The dedup ratio is usually the biggest factor in the actual bill.
+Per-row × per-lookup math gives the **upper bound** on cost. The cache pattern (concepts/03) collapses that down by the input's repeat structure. Real lookup count is `min(N_rows, N_distinct_normalized_keys) × (1 + appends)`. The dedup ratio is usually the biggest factor in the actual bill.
 
 Dedup ratios from real datasets:
 
@@ -20,7 +20,9 @@ Dedup ratios from real datasets:
 
 The dedup factor is per-dataset, not predictable from row count alone — block-anonymized municipal data dedupes ~20× because every block sees many incidents; one-row-per-business filings dedupe ~1× because each row is a unique address; political donations often see more deduplication than you might expect because of donors who give to multiple campaigns or regularly donate. **The ratio also depends on the endpoint:** that ~20× is the *forward* number (you hash the block string). Reverse-geocoding the same data hashes the *coordinate*, every incident sits at a distinct point, and it dedupes ~1× within a run — the 2026-05-31 crime burn measured 735 distinct of 748. For reverse, the cache pays off across re-runs (100% hit), not within a single run; don't quote a forward-style dedup discount on a reverse job. **Run a sample first.** Track A's 01a scan reports the ratio cheaply (distinct addresses / total in a 100-row read) before you commit to a full run.
 
-Quote the upper bound honestly: "Up to $X if every row is unique; realistic estimate $X/ratio after dedup, pending a sample scan." Hiding the dedup factor or quoting the wrong number burns trust the first time someone runs the math themselves.
+Quote the upper bound honestly, in lookups: "Up to N lookups if every row is unique; about N/ratio after dedup, pending a sample scan." Hiding the dedup factor or quoting the wrong number burns trust the first time someone runs the math themselves.
+
+**Don't quote a dollar rate.** This skill carries no price on purpose: rates and free tiers change, and a rate recalled from memory is how a plan ends up quoting a stale number with confidence. Give the lookup count and point the user at [geocod.io/pricing](https://www.geocod.io/pricing/) to turn it into dollars for their plan.
 
 ## Batch is significantly more efficient than per-row
 
