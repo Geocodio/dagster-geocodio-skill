@@ -17,7 +17,7 @@ production reference build: query-hash cache as a Resource, raw
 preservation at ingest, columnar querying over parquet (DuckDB by
 default), and the five asset checks every geocoding pipeline
 needs (accuracy floor, unmatched rate, append-field schema,
-expected-behavior). Because addresses are a classically noisy
+place-fallback rate, expected-behavior). Because addresses are a classically noisy
 and fussy data source, there are many boundaries where users will
 need to bring their own solution.
 
@@ -108,7 +108,7 @@ doc. If the user pushes back ("why hash queries?", "why parquet
 ## Fallback when content isn't present
 
 If a file referenced above is missing — `interview/track_a/README.md`
-not found, `concepts/README.md` not found, similar — don't claim
+not found, `concepts/04-asset-checks.md` not found, similar — don't claim
 the content exists or improvise the canonical output silently.
 Acknowledge the gap explicitly and offer the user one of these
 paths:
@@ -117,19 +117,18 @@ paths:
    `concepts/` doc that does exist (if any), describe the pattern
    in prose, propose code from intent rather than from a
    scaffolder.
-2. **Wait for the missing piece** — name the gap (e.g. "Track A's
-   interview content lands in PR 3; it's not present in this
+2. **Wait for the missing piece** — name the gap (e.g.
+   "`interview/track_a/README.md` isn't present in this
    install"). Let the user decide whether to proceed with a
-   workaround or come back later.
+   workaround or reinstall and come back later.
 3. **Hand-built scaffold** — improvise a minimal scaffold from
    the patterns this skill knows, with the explicit note that
-   this isn't the canonical output the finished skill produces.
+   this isn't the canonical output the skill produces.
 
-This fallback exists so the skill degrades gracefully during the
-stack's mid-build state (where PR 1 ships before PRs 2-7 land)
-and as a defensive shape after the stack is complete (in case a
-symlink-installed copy is partial). Don't fabricate content;
-surface the gap and let the user choose.
+This fallback exists as a defensive shape in case an install is
+partial (for example, a symlinked or hand-copied folder missing
+files). Don't fabricate content; surface the gap and let the user
+choose.
 
 ## Out of scope
 
